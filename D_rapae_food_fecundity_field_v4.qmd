@@ -1,0 +1,1845 @@
+---
+title: "Food type, fecundity and parasitism of *Diaeretiella rapae*: laboratory and field"
+subtitle: "Nutritional state, potential and realized fecundity, landscape and field parasitism"
+author: "Loreto Vega Ramírez"
+date: today
+date-format: "DD-MM-YYYY"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: true
+    code-tools:
+      source: false      # the source is not embedded, so the farm key does not reach the report
+      toggle: true
+    embed-resources: true
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    fig.width: 7
+    fig.height: 4.5
+---
+
+# Overview
+
+**Part I – Nutritional state of the parasitoids (sugar assays and classifier)**
+
+1. Calibration curves (anthrone and vanillin).
+2. Laboratory standards: females fed water, honey, nectar or honeydew and starved 1–48 h;
+   sugar detection window; training set for the classifier.
+3. Field samples: sugar and lipid content of field-caught *D. rapae* females.
+4. Random Forest classifier (Luquet et al. 2020): noise index, out-of-bag performance,
+   reproducibility, prediction of the field females and class prevalence.
+
+**Part II – Laboratory: food type and fecundity**
+
+5. Potential fecundity: eggs ~ diet + body weight.
+6. Realized fecundity: parasitism rate and proportion of daughters ~ diet.
+7. Integration: does food affect realized more than potential fecundity?
+
+Egg assay: four diets analysed separately (Water, Honey, Nectar = extrafloral nectar, Honeydew).
+Floral resource assay: Water, Nectar (buckwheat + faba bean) and Honeydew.
+
+**Part III – Field and landscape** (supporting material for the Discussion)
+
+8. Landscape: % semi-natural habitat (%SNH; main definition D1, sensitivity D0–D3) and PCA of
+   land-cover types.
+9. Feeding state of field females ~ flower strip, %SNH and sampling period.
+10. Field parasitism, hyperparasitism and aphid abundance ~ flower strip, %SNH and period.
+11. Composition of the emerged parasitoids.
+12. Link: parasitism ~ feeding state of the females of the same farm and period.
+13. Sensitivity of %SNH to the land-cover definition, and Supplementary Material (Figures
+    S1–S6, Tables S1–S3, saved in `supplementary_v4/`).
+
+Farms are identified only by their **field code** (Field 1–16).
+
+**Robustness** (all sections): distribution chosen by AIC and dispersion; likelihood-ratio
+tests; simulated residuals (DHARMa, if installed); robust standard errors or bootstrap;
+singular fits reported and contrasted with cluster-robust GLMs; sensitivity analyses.
+
+**Files** (folder `datos/`):
+
+| File | Used in |
+|---|---|
+| `curvas.xlsx` (sheets `saca`, `fru`, `treo`) | Part I – calibration |
+| `mediciones.xlsx` | Part I – laboratory standards |
+| `muestras_nuevo.xlsx` | Part I – field samples |
+| `conteo_huevos_lab.csv` | Part II – potential fecundity |
+| `recursos_florales_en_lab.csv` | Part II – realized fecundity |
+| `Datos_agricultores_muestreo_hortalizas_2023.xlsx` | Part III – flower strip per farm |
+| `cobertura_paisaje_completa.csv`, `jerarquia_categorias_uso_suelo.csv` | Part III – landscape |
+| `parasitismonovdic.br.xlsx` | Part III – field parasitism |
+| `parasitoides_emergidos_2023.csv` | Part III – emerged parasitoids |
+
+If the Part I raw files are missing, the document falls back to `lab.data.xlsx` /
+`field.data.xlsx` / `field.data.predictions.(xlsx|csv)` and says so.
+
+**Changes with respect to previous versions**
+
+* **Field sugar values are normalized by weight** before prediction, like the laboratory
+  standards. The former `muestras.Rmd` overwrote them with non-normalized values, so the
+  classifier (trained on µg/mg) was applied to field data on another scale.
+* The Random Forest uses a **fixed seed** and selects predictors **by name**, not by column
+  position.
+* The **flower-strip treatment** of each farm comes from the column `Siembra flores` of
+  `Datos_agricultores_muestreo_hortalizas_2023.xlsx`, together with the field code (Field 1–16)
+  used in all tables and figures.
+* **Field parasitism** = mummies / (aphids + field mummies): mummies formed in the laboratory
+  are already counted among the collected aphids.
+* **Food groups** (Water, Nectar, Honeydew) are the unit of comparison in Part II.
+* **Field analyses use brassica crops only** (`brassicas_only`): females caught on lettuce or
+  squash are removed (all parasitism plants are brassicas); all crops are kept as sensitivity.
+* **Variable names**: Total_sugars (was Sucrose), Glycogen (was Glucose), FT_ratio (was SF_ratio).
+* **%SNH**: main definition D1 (D0 + river beds), with D0–D3 and leave-one-farm-out as
+  sensitivity; outputs use field codes instead of farmer names.
+* **Realized fecundity** uses the new version of `recursos_florales_en_lab.csv`
+  (`;`-separated, 16 columns, with female status, oviposition and observations).
+
+```{r}
+#| label: packages
+library(dplyr); library(tidyr); library(ggplot2); library(ggrepel)
+library(readxl); library(lme4); library(glmmTMB); library(emmeans); library(car)
+library(MASS, exclude = "select"); library(sandwich); library(lmtest)
+library(randomForest)
+# Make sure the dplyr verbs are used even if another package (plyr, MASS, car) masks them
+for (fn in c("select", "filter", "mutate", "summarise", "summarize", "group_by", "ungroup", "count",
+             "arrange", "transmute", "left_join", "inner_join", "full_join", "semi_join", "distinct",
+             "bind_rows", "n", "n_distinct", "case_when", "across", "first", "pull", "slice_sample",
+             "recode", "rename", "all_of", "any_of", "coalesce"))
+  assign(fn, getExportedValue("dplyr", fn))
+has_dharma <- requireNamespace("DHARMa", quietly = TRUE)   # install.packages("DHARMa")
+theme_set(theme_classic(base_size = 12))
+
+# English labels and colours
+lab_diet  <- c(agua = "water", miel = "honey", nectar = "nectar", pisum = "honeydew",
+               alforfon = "buckwheat", haba = "faba bean", mielecilla = "honeydew")
+col_diet  <- c(water = "#8C8C8C", honey = "#E1A23B", nectar = "#2E7D5B", honeydew = "#7B5EA7",
+               buckwheat = "#2E7D5B", `faba bean` = "#5DA5DA")
+col_group <- c(Water = "#9DB4CE", Honey = "#E1A23B", Nectar = "#2E7D5B", Honeydew = "#7B5EA7")
+col_class <- c(Honeydew = "#7B5EA7", Nectar = "#2E7D5B", Unfed = "#9DB4CE")
+col_trt   <- c(`without flowers` = "#C9773B", `with flowers` = "#2E7D5B")
+col_food  <- c(unfed = "#9DB4CE", honeydew = "#7B5EA7", nectar = "#2E7D5B")
+col_cov   <- c(cropland = "grey85", grassland = "#E6D96B", urban = "grey40", plantation = "#9C7A54",
+               water = "#5DA5DA", shrubland = "#8FBF6E", forest = "#2E6B3A")
+```
+
+```{r}
+#| label: parameters
+data_dir       <- if (dir.exists("datos")) "datos" else "."
+seed           <- 2024      # Random Forest, bootstrap and subsampling
+# Part I
+detection_time <- 12        # h: a female is "fed" up to this time after feeding (Luquet et al. 2020)
+sucrose_max    <- Inf       # sucrose curve: highest concentration used (Inf = full range; e.g. 0.5 = linear range only)
+window_data    <- "lab.data2" # detection window: "lab.data2" (balanced set, lab.data2.csv) or "all" (mediciones.xlsx)
+water_fru_max  <- 0.2      # water controls above this fructose (µg/mg) are excluded from the window model
+n_per_class    <- 9         # balanced training set (as in the original script)
+rf_training    <- "balanced"  # "balanced" (n_per_class per class) or "all" (every standard female)
+predictors     <- c("Fructose", "Total_sugars", "Glycogen", "FT_ratio")
+ntree          <- 1000
+n_seeds        <- 100       # Random Forest runs for the reproducibility check
+prob_threshold <- 0.6
+# Part II
+egg_honey_separate <- TRUE  # egg assay: honey and nectar as separate groups (FALSE = pooled as Nectar, as in v3)
+n_boot         <- 2000      # bootstrap replicates (500 for quick tests)
+# Part III
+exclude_farms  <- c("Field 15", "Field 16")       # as in Lavandero et al. 2025; character(0) = all 16 farms
+# Definition of semi-natural habitat (SNH) used in all field analyses
+#   D0 = Lavandero et al. (2025): native + mixed forest + shrubland + rivers
+#   D1 = laboratory convention: D0 + river beds (all water bodies and their margins)   <- main
+#   D2 = D1 + grasslands;  D3 = D0 + grasslands
+snh_def        <- "D1"
+snh_defs       <- c(D0 = "Lavandero et al. 2025 (forest + shrubland + rivers)", D1 = "D0 + river beds (laboratory convention)",
+                    D2 = "D1 + grasslands", D3 = "D0 + grasslands")
+sup_dir        <- "supplementary_v4" # figures (PNG 600 dpi + PDF) and tables for the manuscript
+dir.create(sup_dir, showWarnings = FALSE)
+orient_pc1     <- "forest"; orient_pc2 <- "grassland"
+min_fem        <- 3         # link: minimum number of classified females per farm and period
+brassicas_only <- TRUE      # field: keep only females, plants and emerged insects from brassica crops
+brassica_crops <- c("brocoli", "coliflor", "repollo")   # broccoli, cauliflower, cabbage (accents removed)
+alpha          <- 0.05
+set.seed(seed)
+```
+
+```{r}
+#| label: helpers
+# Find a file by name (accepts numeric prefixes and "." or "_" interchangeably)
+find_file <- function(x, must = TRUE) {
+  exact <- file.path(data_dir, x); if (file.exists(exact)) return(exact)
+  ext <- tools::file_ext(x); base <- sub(paste0("\\.", ext, "$"), "", x)
+  hits <- list.files(data_dir, pattern = paste0("^([0-9a-f]+[-_])?", gsub("[._]", "[._]", base), "\\.", ext, "$"),
+                     full.names = TRUE, ignore.case = TRUE)
+  if (length(hits)) return(hits[1])
+  if (must) stop("File '", x, "' not found in ", normalizePath(data_dir)) else NA_character_
+}
+has_file <- function(...) any(!is.na(sapply(c(...), find_file, must = FALSE)))
+read_csv_any <- function(path) {               # ";" or "," separated, UTF-8 with or without BOM
+  l1 <- readLines(path, n = 1, encoding = "UTF-8", warn = FALSE)
+  args <- list(path, check.names = FALSE, fileEncoding = "UTF-8-BOM", na.strings = c("", "NA", "#VALUE!"),
+               strip.white = TRUE)
+  d <- if (lengths(gregexpr(";", l1)) > lengths(gregexpr(",", l1))) do.call(read.csv2, args) else do.call(read.csv, args)
+  clean_table(d)
+}
+read_first <- function(names) {                # first existing file of a list (.csv or .xlsx)
+  for (x in names) {
+    p <- find_file(x, must = FALSE)
+    if (!is.na(p)) {
+      message("Reading ", basename(p))
+      return(if (grepl("\\.xlsx?$", p, ignore.case = TRUE)) clean_table(as.data.frame(read_excel(p))) else read_csv_any(p))
+    }
+  }
+  stop("None of these files found: ", paste(names, collapse = ", "))
+}
+clean_table <- function(d) {                   # drop unnamed empty columns and empty rows
+  names(d) <- trimws(names(d))
+  empty <- sapply(d, function(x) all(is.na(x) | trimws(as.character(x)) == ""))
+  d <- d[, !(is.na(names(d)) | names(d) == "" | (grepl("^\\.\\.\\.[0-9]+$", names(d)) & empty)), drop = FALSE]
+  keep <- rowSums(!is.na(d) & trimws(as.matrix(d)) != "") > 0
+  d[keep, , drop = FALSE]
+}
+# Remove accents in the same way on every system. macOS iconv turns "días" into "d'ias", so stringi is used
+# when available, and any leftover marks (', ^, ~, ", ?) are dropped.
+ascii <- function(x) {
+  x <- enc2utf8(as.character(x))
+  y <- if (requireNamespace("stringi", quietly = TRUE)) stringi::stri_trans_general(x, "Latin-ASCII") else
+    iconv(x, "UTF-8", "ASCII//TRANSLIT", sub = "")
+  tolower(trimws(gsub("[^A-Za-z0-9 ._/-]", "", y)))
+}
+col_like <- function(d, pattern) {             # name of the first column matching a pattern
+  hit <- names(d)[grepl(pattern, ascii(names(d)))]
+  if (!length(hit)) stop("No column matching '", pattern, "'"); hit[1]
+}
+emm_df <- function(x) {
+  d <- as.data.frame(x)
+  names(d)[names(d) %in% c("lower.CL", "asymp.LCL")] <- "LCL"
+  names(d)[names(d) %in% c("upper.CL", "asymp.UCL")] <- "UCL"
+  d$est <- d[[intersect(c("prob", "response", "rate", "ratio", "odds.ratio", "emmean", "estimate"), names(d))[1]]]
+  d
+}
+diagnostics <- function(m) {   # simulated residuals; a DHARMa failure never stops the render
+  if (!has_dharma) return(invisible(cat("(Install DHARMa for simulated residuals.)\n")))
+  sim_manual <- function(m, n = 1000) {    # fallback: simulate with the model itself, then build the DHARMa object
+    sims <- simulate(m, nsim = n)
+    y <- model.response(model.frame(m))
+    first <- function(x) if (is.matrix(x)) x[, 1] else x                 # cbind(successes, failures) -> successes
+    obs <- first(y); size <- if (is.matrix(y)) rowSums(y) else 1
+    simmat <- sapply(sims, first)
+    fit <- as.numeric(predict(m, type = "response")) * if (is.matrix(y)) size else 1
+    DHARMa::createDHARMa(simulatedResponse = simmat, observedResponse = obs, fittedPredictedResponse = fit,
+                         integerResponse = TRUE)
+  }
+  tryCatch({
+    r <- tryCatch(DHARMa::simulateResiduals(m, n = 1000), error = function(e) sim_manual(m))
+    plot(r)
+    print(DHARMa::testDispersion(r, plot = FALSE)); print(DHARMa::testZeroInflation(r, plot = FALSE))
+  }, error = function(e) cat("DHARMa could not simulate residuals for this model (", conditionMessage(e), ").\n",
+                             "Usually a version mismatch between DHARMa and glmmTMB: update both packages.\n", sep = ""))
+}
+disp_pearson <- function(m) { r <- residuals(m, type = "pearson"); sum(r^2) / df.residual(m) }
+is_singular <- function(m) if (inherits(m, "merMod")) isSingular(m) else
+  any(sapply(VarCorr(m)$cond, function(x) attr(x, "stddev")) < 1e-3)
+re_report <- function(m) {
+  v <- if (inherits(m, "merMod")) as.data.frame(VarCorr(m))[, c("grp", "vcov")] else
+    data.frame(grp = names(VarCorr(m)$cond), vcov = sapply(VarCorr(m)$cond, function(x) attr(x, "stddev")^2))
+  print(v, row.names = FALSE); s <- is_singular(m)
+  cat(if (s) ">> SINGULAR fit (random variance ≈ 0): see the cluster-robust GLM.\n" else ">> Non-singular fit.\n")
+  invisible(s)
+}
+robust_glm <- function(formula, data, family) {   # GLM with standard errors clustered by farm
+  vars <- intersect(c(all.vars(formula), "farm"), names(data))
+  d <- data[complete.cases(as.data.frame(data)[, vars]), ]
+  g <- glm(formula, family = family, data = d)
+  print(coeftest(g, vcov = vcovCL(g, cluster = d$farm, type = "HC0"))); invisible(g)
+}
+simplify_lrt <- function(m) {                  # backward selection by likelihood-ratio test
+  repeat {
+    d <- tryCatch(drop1(m, test = "Chisq"), error = function(e) NULL); if (is.null(d)) break
+    pc <- grep("Pr\\(", names(d), value = TRUE)
+    d <- d[rownames(d) != "<none>" & !is.na(d[[pc]]), , drop = FALSE]
+    if (!nrow(d) || max(d[[pc]]) < alpha) break
+    q <- rownames(d)[which.max(d[[pc]])]
+    message("  dropping ", q, " (p = ", signif(max(d[[pc]]), 2), ")")
+    m <- update(m, as.formula(paste(". ~ . -", q)))
+  }
+  m
+}
+anova2 <- function(m) {
+  if (!length(attr(terms(lme4::nobars(formula(m))), "term.labels")))
+    cat("Final model has no fixed effects (no term with p <", alpha, ").\n") else car::Anova(m, type = "II")
+}
+to_trt <- function(x) {
+  x <- ascii(x)
+  factor(case_when(x %in% c("si", "conflores", "conflor", "con", "true", "verdadero") ~ "with flowers",
+                   x %in% c("no", "sinflores", "sinflor", "sin", "false", "falso") ~ "without flowers"),
+         levels = c("without flowers", "with flowers"))
+}
+food_group <- function(x) {                   # food group of each diet (egg and floral resource assays)
+  x <- ascii(x)
+  g <- case_when(x %in% c("agua", "a", "water") ~ "Water",
+                 x %in% c("pisum", "pissum", "mielecilla", "p", "honeydew") ~ "Honeydew",
+                 x %in% c("alforfon", "haba", "nectar", "n", "miel", "m", "honey", "buckwheat", "faba bean") ~ "Nectar")
+  if (anyNA(g)) stop("Diet without group: ", paste(unique(x[is.na(g)]), collapse = ", "))
+  factor(g, levels = c("Water", "Nectar", "Honeydew"))
+}
+save_last <- function(name, width = 174, height = 100)   # last plot as PNG (600 dpi) and PDF; size in mm
+  for (ext in c("png", "pdf")) ggsave(file.path(sup_dir, paste0(name, ".", ext)), last_plot(),
+                                      width = width, height = height, units = "mm", dpi = 600)
+fmt_p <- function(p) ifelse(is.na(p), "—", ifelse(p < 0.001, "< 0.001", sprintf("%.3f", p)))
+# Absorbance → concentration with the calibration slopes, divided by body weight (µg per mg)
+conc_per_mg <- function(d) d |>
+  mutate(weight = as.numeric(peso),
+         Fructose = pmax(as.numeric(abs_fru) / slope_fru, 0) / weight,
+         Total_sugars = pmax(as.numeric(abs_azu) / slope_saca, 0) / weight,   # hot anthrone, sucrose curve
+         Glycogen = pmax(as.numeric(abs_glu) / slope_saca, 0) / weight,       # anthrone on the glycogen fraction
+         Lipids   = pmax(as.numeric(abs_lip) / slope_treo, 0) / weight,
+         FT_ratio = ifelse(Total_sugars > 0, Fructose / Total_sugars, 0))      # fructose / total sugars
+# Files written before this version used Sucrose / Glucose / SF_ratio: rename them when read
+std_names <- function(d) {
+  old <- c(Sucrose = "Total_sugars", Glucose = "Glycogen", SF_ratio = "FT_ratio")
+  for (o in names(old)) if (o %in% names(d) && !old[[o]] %in% names(d)) names(d)[names(d) == o] <- old[[o]]
+  d
+}
+# Excel output: writexl (clean files); openxlsx only if writexl is not installed
+save_xlsx <- function(x, path) {
+  x <- as.data.frame(x); x[] <- lapply(x, function(v) if (is.factor(v)) as.character(v) else v)
+  if (requireNamespace("writexl", quietly = TRUE)) writexl::write_xlsx(x, path) else openxlsx::write.xlsx(x, path, overwrite = TRUE)
+}
+var_label <- c(Fructose = "Fructose", Total_sugars = "Total sugars", Glycogen = "Glycogen", Lipids = "Lipids",
+               FT_ratio = "Fructose / total sugars")
+vars_nut <- c(weight = "weight", fructose = "Fructose", `total sugars` = "Total_sugars", glycogen = "Glycogen", lipids = "Lipids")
+```
+
+```{r}
+#| label: availability
+has_curves    <- has_file("curvas.xlsx")
+has_standards <- has_file("mediciones.xlsx")
+has_samples   <- has_file("muestras_nuevo.xlsx")
+part1_raw     <- has_curves && has_standards
+tibble(file = c("curvas.xlsx", "mediciones.xlsx", "muestras_nuevo.xlsx", "lab.data.xlsx", "field.data.xlsx",
+                "field.data.predictions.xlsx / .csv"),
+       found = c(has_curves, has_standards, has_samples, has_file("lab.data.xlsx"), has_file("field.data.xlsx"),
+                 has_file("field.data.predictions.xlsx", "field.data.predictions.csv"))) |>
+  knitr::kable(caption = "Part I input files")
+```
+
+# PART I – Nutritional state of the parasitoids
+
+## Calibration curves
+
+These curves convert absorbance into sugar (anthrone: fructose at 630 nm, total sugars and
+glycogen with the sucrose curve) and lipid (vanillin, triolein at 490 nm) concentrations. They are
+used for both the laboratory standards and the field samples.
+
+```{r}
+#| label: curves
+#| eval: !expr has_curves
+#| fig-height: 3.5
+p_curves <- find_file("curvas.xlsx")
+curves <- bind_rows(
+  read_excel(p_curves, sheet = "saca") |> transmute(curve = "Sucrose (anthrone, 630 nm)", conc = `concentración`, abs = `Abs630PVA0`),
+  read_excel(p_curves, sheet = "fru")  |> transmute(curve = "Fructose (anthrone, 630 nm)", conc = `concentración`, abs = `Abs630PVA0`),
+  read_excel(p_curves, sheet = "treo") |> transmute(curve = "Triolein (vanillin, 490 nm)", conc = `concentración`, abs = `Abs490PVA0`))
+# Slopes through the origin, fitted on the full concentration range (as in the original script)
+# Sucrose curve restricted to `sucrose_max` (Inf = full range, as in the original script)
+curves <- filter(curves, !(grepl("Sucrose", curve) & conc > sucrose_max))
+slope <- curves |> group_by(curve) |>
+  summarise(slope = coef(lm(abs ~ 0 + conc))[1], r2 = summary(lm(abs ~ conc))$r.squared, n = n(), .groups = "drop")
+knitr::kable(slope, digits = 4, caption = "Calibration slopes (absorbance per concentration unit)")
+slope_saca <- slope$slope[grepl("Sucrose", slope$curve)]
+slope_fru  <- slope$slope[grepl("Fructose", slope$curve)]
+slope_treo <- slope$slope[grepl("Triolein", slope$curve)]
+
+eq <- slope |> mutate(label = sprintf("y = %.3f x\nR² = %.3f", slope, r2))
+ggplot(curves, aes(conc, abs)) + geom_point(aes(colour = curve), show.legend = FALSE) +
+  geom_smooth(method = "lm", formula = y ~ 0 + x, colour = "black", se = FALSE, linewidth = 0.6) +
+  geom_text(data = eq, aes(x = -Inf, y = Inf, label = label), hjust = -0.1, vjust = 1.2, size = 3.2) +
+  facet_wrap(~ curve, scales = "free") + labs(x = "Concentration", y = "Absorbance")
+```
+
+```{r}
+#| label: curves-low
+#| eval: !expr has_curves
+#| fig-height: 3.5
+# Low-concentration range (≤ 1, fructose ≤ 2), shown for reference as in the original script
+curves |> filter(conc <= ifelse(grepl("Fructose", curve), 2, 1)) |>
+  ggplot(aes(conc, abs)) + geom_point(aes(colour = curve), show.legend = FALSE) +
+  geom_smooth(method = "lm", formula = y ~ x, colour = "black", se = FALSE, linewidth = 0.6) +
+  facet_wrap(~ curve, scales = "free") + labs(x = "Concentration (low range)", y = "Absorbance")
+```
+
+## Laboratory standards
+
+Females fed for 1 h on water (a), honey (m), nectar (n) or honeydew (p) and starved 1, 12,
+24 or 48 h. Concentrations are divided by body weight (µg per mg).
+
+```{r}
+#| label: standards
+#| eval: !expr part1_raw
+std_raw <- as.data.frame(read_excel(find_file("mediciones.xlsx")))
+names(std_raw) <- trimws(names(std_raw))
+std <- conc_per_mg(std_raw) |> filter(!is.na(Fructose), !is.na(Total_sugars), !is.na(Glycogen), !is.na(Lipids))
+cat("Standards with complete measurements:", nrow(std), "\n")
+# Largest residuals of total sugars ~ weight (possible outliers)
+std |> mutate(resid = resid(lm(Total_sugars ~ weight, data = std))) |> arrange(desc(abs(resid))) |>
+  select(any_of(c("n", "tratamiento", "tiempo", "sexo")), weight, Total_sugars, resid) |> head() |>
+  knitr::kable(digits = 3, caption = "Largest residuals of total sugars ~ weight")
+```
+
+```{r}
+#| label: standards-descriptive
+#| eval: !expr part1_raw
+psych::describe(std[, vars_nut]) |> as.data.frame() |> mutate(variable = names(vars_nut)) |>
+  select(variable, n, mean, sd, median, min, max, skew, kurtosis) |>
+  knitr::kable(digits = 3, row.names = FALSE, caption = "Descriptive statistics (standards)")
+tibble(variable = names(vars_nut),
+       `Shapiro–Wilk p` = sapply(vars_nut, function(v) shapiro.test(std[[v]])$p.value),
+       `Bartlett p (treatment)` = sapply(vars_nut, function(v) bartlett.test(std[[v]] ~ std$tratamiento)$p.value)) |>
+  mutate(across(-variable, fmt_p)) |> knitr::kable(caption = "Normality and homogeneity of variances")
+```
+
+```{r}
+#| label: standards-figs
+#| eval: !expr part1_raw
+#| fig-height: 6
+std |> pivot_longer(c(Fructose, Total_sugars, Glycogen, Lipids), names_to = "variable", values_to = "value") |>
+  mutate(variable = var_label[variable],
+         treatment = recode(tolower(tratamiento), a = "water", m = "honey", n = "nectar", p = "honeydew")) |>
+  ggplot(aes(weight, value)) + geom_point(aes(colour = treatment, shape = tolower(sexo)), alpha = 0.8) +
+  geom_smooth(method = "lm", formula = y ~ x, colour = "black", linewidth = 0.6) +
+  facet_wrap(~ variable, scales = "free_y") + scale_colour_manual(values = col_diet) +
+  labs(x = "Body weight (mg)", y = "Content (µg/mg)", colour = "Diet", shape = "Sex")
+std |> group_by(treatment = recode(tolower(tratamiento), a = "water", m = "honey", n = "nectar", p = "honeydew"),
+                sex = tolower(sexo)) |>
+  summarise(N = sum(!is.na(weight)), mean = mean(weight, na.rm = TRUE), sd = sd(weight, na.rm = TRUE),
+            se = sd / sqrt(N), .groups = "drop") |> knitr::kable(digits = 3, caption = "Body weight by diet and sex")
+```
+
+### What "fed" means: detection window
+
+Calibration assay: females fed 1 h on water, honey, nectar or honeydew and starved 1, 12, 24 or
+48 h. By default (`window_data = "lab.data2"`) the window uses the balanced calibration set
+`lab.data2.csv` (5 females per diet and time), with sugars recomputed from the absorbances with
+the calibration slopes above; otherwise every standard female in `mediciones.xlsx`. Log fructose
+and log total sugars are modelled with diet × starvation time and the analysis plate (date) as a
+random effect. Each sugar diet is compared with water at each starvation time.
+
+```{r}
+#| label: window
+#| eval: !expr part1_raw
+prep_window <- function(d) d |> filter(tolower(sexo) == "h", as.numeric(tiempo) > 0) |>
+  mutate(diet = factor(recode(tolower(tratamiento), a = "water", m = "honey", n = "nectar", p = "honeydew"),
+                       levels = c("water", "honey", "nectar", "honeydew")),
+         time = factor(as.numeric(tiempo)),
+         log_fru = log(Fructose + 0.005), log_sug = log(Total_sugars + 0.005),
+         doubtful_control = diet == "water" & Fructose > water_fru_max)
+fem <- prep_window(std)                       # all standard females (used for the training set below)
+use_lab2 <- window_data == "lab.data2" && has_file("lab.data2.csv")
+fem_w <- if (use_lab2) {
+  l2 <- read_csv_any(find_file("lab.data2.csv"))
+  if (!"peso" %in% names(l2)) l2$peso <- l2$peso_mg
+  prep_window(conc_per_mg(l2))                # same slopes and per-mg scale as the rest of the document
+} else fem
+cat("Window data:", if (use_lab2) "lab.data2.csv (balanced calibration set)" else "all standards in mediciones.xlsx",
+    "-", nrow(fem_w), "females\n")
+date_cols <- grep("^fecha", names(fem_w), value = TRUE, ignore.case = TRUE)
+fem_w$plate <- if (length(date_cols)) factor(as.character(fem_w[[date_cols[length(date_cols)]]])) else factor("one")
+cat("Water controls excluded (fructose >", water_fru_max, "µg/mg):", sum(fem_w$doubtful_control), "\n")
+win <- filter(fem_w, !doubtful_control)
+with(win, table(diet, time))
+rand <- if (nlevels(droplevels(win$plate)) > 1) "+ (1 | plate)" else ""
+w_fru <- glmmTMB(as.formula(paste("log_fru ~ diet * time", rand)), data = win)
+w_sug <- glmmTMB(as.formula(paste("log_sug ~ diet * time", rand)), data = win)
+car::Anova(w_fru); car::Anova(w_sug)
+win_con <- contrast(emmeans(w_fru, ~ diet | time), "trt.vs.ctrl", ref = "water"); win_con
+```
+
+```{r}
+#| label: window-fig
+#| eval: !expr part1_raw
+#| fig-height: 3.8
+bind_rows(emm_df(emmeans(w_fru, ~ diet * time)) |> mutate(variable = "Fructose"),
+          emm_df(emmeans(w_sug, ~ diet * time)) |> mutate(variable = "Total sugars")) |>
+  mutate(across(c(est, LCL, UCL), ~ exp(.x) - 0.005)) |>
+  ggplot(aes(time, est, colour = diet, group = diet)) +
+  geom_pointrange(aes(ymin = pmax(LCL, 1e-3), ymax = UCL), position = position_dodge(0.4), size = 0.4) +
+  geom_line(position = position_dodge(0.4)) + scale_y_log10() + facet_wrap(~ variable, scales = "free_y") +
+  scale_colour_manual(values = col_diet, labels = function(x) paste0(toupper(substr(x, 1, 1)), substring(x, 2))) +
+  labs(x = "Hours of starvation after 1 h of feeding", y = "Content (µg mg⁻¹, log scale)", colour = "Diet")
+save_last("Fig4A_detection_window", 174, 80)
+```
+
+If the sugar diets differ from water up to 12 h but not at 24 h, the training criterion of
+Luquet et al. (2020) holds: a female is considered fed up to 12 h after feeding. In the field,
+"fed" therefore means access to sugar during the ~12–24 h before capture.
+
+### Feeding classes and training set
+
+Honey is removed (only nectar represents floral sugar in the classifier). Water-fed females and
+females starved longer than `r detection_time` h are "unfed".
+
+```{r}
+#| label: classes
+#| eval: !expr part1_raw
+lab2 <- fem |> filter(diet != "honey") |>
+  mutate(Feeding = ifelse(diet == "water" | as.numeric(as.character(time)) > detection_time, "Unfed", "Fed"),
+         FeedingClass = case_when(diet == "water" | as.numeric(as.character(time)) > detection_time ~ "Unfed",
+                                  diet == "nectar" ~ "Nectar", TRUE ~ "Honeydew"))
+table(diet = lab2$diet, class = lab2$FeedingClass)
+save_xlsx(lab2, "lab.data2.xlsx")
+stopifnot(all(table(lab2$FeedingClass) >= n_per_class))
+set.seed(123)   # same selection as the original script
+lab_bal <- lab2 |> arrange(n) |> group_by(FeedingClass) |> slice_sample(n = n_per_class) |> ungroup()
+save_xlsx(lab_bal, "lab.data.xlsx")
+lab_train_src <- if (rf_training == "all") lab2 else lab_bal
+cat("Training set:", rf_training, "-", nrow(lab_train_src), "females\n"); table(lab_train_src$FeedingClass)
+```
+
+```{r}
+#| label: fructose-time
+#| eval: !expr part1_raw
+#| fig-height: 3.5
+ggplot(fem, aes(as.numeric(as.character(time)), Fructose, colour = diet)) +
+  stat_summary(fun = mean, geom = "line") + stat_summary(fun = mean, geom = "point", size = 2.5) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 1) + scale_colour_manual(values = col_diet) +
+  scale_x_continuous(breaks = c(1, 12, 24, 48)) +
+  labs(x = "Hours after feeding", y = "Fructose (µg/mg, mean ± SE)", colour = "Diet")
+```
+
+## Field samples
+
+Field-caught parasitoids processed with the same assays and the same calibration slopes.
+Concentrations are **divided by body weight**, like the standards.
+
+```{r}
+#| label: field-samples
+#| eval: !expr (has_curves && has_samples)
+smp_raw <- as.data.frame(read_excel(find_file("muestras_nuevo.xlsx")))
+names(smp_raw) <- trimws(names(smp_raw))
+smp <- conc_per_mg(smp_raw)
+smp |> filter(!is.na(weight)) |>
+  summarise(across(c(weight, Fructose, Total_sugars, Glycogen, Lipids),
+                   list(mean = ~ mean(.x, na.rm = TRUE), sd = ~ sd(.x, na.rm = TRUE)), .names = "{.col}__{.fn}")) |>
+  pivot_longer(everything(), names_to = c("variable", ".value"), names_sep = "__") |>
+  knitr::kable(digits = 3, caption = "Field samples (all species and sexes)")
+tibble(variable = names(vars_nut),
+       `Shapiro–Wilk p` = sapply(vars_nut, function(v) tryCatch(shapiro.test(smp[[v]])$p.value, error = function(e) NA)),
+       `Bartlett p (treatment)` = sapply(vars_nut, function(v) tryCatch(bartlett.test(smp[[v]] ~ smp$tratamiento)$p.value,
+                                                                       error = function(e) NA))) |>
+  mutate(across(-variable, fmt_p)) |> knitr::kable(caption = "Normality and homogeneity of variances (field)")
+smp |> group_by(treatment = tratamiento, sex = sexo) |>
+  summarise(N = sum(!is.na(weight)), mean = mean(weight, na.rm = TRUE), sd = sd(weight, na.rm = TRUE),
+            se = sd / sqrt(N), .groups = "drop") |> knitr::kable(digits = 3, caption = "Body weight by treatment and sex")
+field_raw <- smp |> filter(tolower(sexo) == "f", especie == "drapae") |> rename(peso_mg = weight)
+save_xlsx(field_raw, "field.data.xlsx")
+cat("D. rapae females:", nrow(field_raw), "\n")
+```
+
+```{r}
+#| label: field-samples-fig
+#| eval: !expr (has_curves && has_samples)
+#| fig-height: 6
+smp |> pivot_longer(c(Fructose, Total_sugars, Glycogen, Lipids), names_to = "variable", values_to = "value") |>
+  mutate(variable = var_label[variable]) |>
+  ggplot(aes(weight, value)) + geom_point(aes(colour = to_trt(tratamiento), shape = sexo), alpha = 0.7) +
+  geom_smooth(method = "lm", formula = y ~ x, colour = "black", linewidth = 0.6) +
+  facet_wrap(~ variable, scales = "free_y") + scale_colour_manual(values = col_trt) +
+  labs(x = "Body weight (mg)", y = "Content (µg/mg)", colour = "Farm (file)", shape = "Sex")
+```
+
+## Random Forest classifier
+
+```{r}
+#| label: rf-inputs
+# Training set: from the standards above, or lab.data.xlsx
+lab_train <- if (exists("lab_train_src")) as.data.frame(lab_train_src) else
+  if (has_file("lab.data.xlsx")) as.data.frame(read_excel(find_file("lab.data.xlsx"))) else NULL
+if (!is.null(lab_train)) { lab_train <- std_names(lab_train)
+  lab_train$FeedingClass <- recode(lab_train$FeedingClass, `No alimentado` = "Unfed") }
+# Field females with predictors: from the samples above, or field.data.xlsx
+field_x <- if (exists("field_raw")) field_raw else
+  if (has_file("field.data.xlsx")) clean_table(as.data.frame(read_excel(find_file("field.data.xlsx")))) else NULL
+if (!is.null(field_x)) { field_x <- std_names(field_x); field_x$.row <- seq_len(nrow(field_x)) }
+can_rf <- !is.null(lab_train) && !is.null(field_x) && all(predictors %in% names(lab_train))
+cat(if (can_rf) "Random Forest fitted in this document.\n" else
+  "No training set and/or field predictors: the Random Forest section is skipped and the saved predictions are used.\n")
+```
+
+```{r}
+#| label: rf-fit
+#| eval: !expr can_rf
+lab_train$Classes <- factor(lab_train$FeedingClass, levels = c("Honeydew", "Nectar", "Unfed"))
+# Noise index (Luquet et al. 2020): share of predictor variance not explained by the classes (RDA)
+rda_an <- vegan::rda(lab_train[, predictors], lab_train$Classes)
+noise_index <- round(summary(rda_an)$unconst.chi / summary(rda_an)$tot.chi, 2)
+cat("Noise index:", noise_index, "\n")
+rf_formula <- as.formula(paste("Classes ~", paste(predictors, collapse = " + ")))
+set.seed(seed)
+rf <- randomForest(rf_formula, data = lab_train, ntree = ntree, importance = TRUE)
+rf
+cm <- rf$confusion[, colnames(rf$confusion) != "class.error"]
+binary_acc <- function(cm) { fed <- c("Honeydew", "Nectar"); (sum(cm[fed, fed]) + cm["Unfed", "Unfed"]) / sum(cm) }
+tibble(metric = c("OOB accuracy (3 classes)", "Balanced accuracy (3 classes)", "Accuracy fed vs unfed",
+                  paste("Sensitivity", rownames(cm))),
+       value = c(sum(diag(cm)) / sum(cm), mean(diag(cm) / rowSums(cm)), binary_acc(cm), diag(cm) / rowSums(cm))) |>
+  knitr::kable(digits = 3)
+lab_train$Predicted <- rf$predicted
+cat("Misclassified training females (rows):", which(lab_train$Classes != lab_train$Predicted), "\n")
+save_xlsx(lab_train[, names(lab_train) != "Classes"], "lab.data.predictions.xlsx")
+```
+
+```{r}
+#| label: rf-figs
+#| eval: !expr can_rf
+#| fig-height: 3.5
+imp <- as.data.frame(importance(rf)); imp$variable <- var_label[rownames(imp)]
+ggplot(imp, aes(reorder(variable, MeanDecreaseAccuracy), MeanDecreaseAccuracy)) + geom_col(fill = "grey50") +
+  coord_flip() + labs(x = NULL, y = "Mean decrease in accuracy when permuted")
+save_last("FigS2_rf_importance", 130, 70)
+ggplot(lab_train, aes(Fructose, FT_ratio, shape = Classes, colour = Predicted)) + geom_point(size = 2.5) +
+  scale_colour_manual(values = col_class) +
+  labs(shape = "True class", colour = "OOB prediction", x = "Fructose (µg mg⁻¹)", y = "Fructose / total sugars")
+save_last("Fig4B_rf_classification", 129, 85)
+```
+
+### Reproducibility across seeds
+
+```{r}
+#| label: rf-seeds
+#| eval: !expr can_rf
+field_ok <- field_x[complete.cases(field_x[, predictors]) & is.finite(field_x$FT_ratio), ]
+runs <- lapply(seq_len(n_seeds), function(s) {
+  set.seed(s); m <- randomForest(rf_formula, data = lab_train, ntree = ntree)
+  list(oob = 1 - m$err.rate[ntree, "OOB"], bin = binary_acc(m$confusion[, 1:3]), pred = as.character(predict(m, field_ok)))
+})
+oob <- sapply(runs, `[[`, "oob"); bin <- sapply(runs, `[[`, "bin")
+tibble(measure = c("OOB accuracy, 3 classes", "Accuracy fed/unfed"), mean = c(mean(oob), mean(bin)),
+       min = c(min(oob), min(bin)), max = c(max(oob), max(bin))) |>
+  knitr::kable(digits = 3, caption = paste("Variation across", n_seeds, "seeds"))
+pred_mat <- sapply(runs, `[[`, "pred")
+stab <- data.frame(modal = apply(pred_mat, 1, function(x) names(which.max(table(x)))),
+                   agreement = apply(pred_mat, 1, function(x) max(table(x)) / length(x)))
+cat("Field females with the same class in ≥ 90 % of runs:", sum(stab$agreement >= 0.9), "of", nrow(stab), "\n")
+```
+
+### Prediction of the field females
+
+```{r}
+#| label: rf-predict
+#| eval: !expr can_rf
+prob <- predict(rf, field_ok, type = "prob")
+field_ok$Predicted <- predict(rf, field_ok)
+field_ok$prob_max  <- apply(prob, 1, max)
+field_ok$stability <- stab$agreement
+cat("Predictions with maximum probability <", prob_threshold, ":", sum(field_ok$prob_max < prob_threshold),
+    "of", nrow(field_ok), "\n")
+table(field_ok$Predicted, uncertain = field_ok$prob_max < prob_threshold)
+field_pred <- left_join(field_x, select(field_ok, .row, Predicted, prob_max, stability), by = ".row") |> select(-.row)
+save_xlsx(field_pred, "field.data.predictions.xlsx")
+```
+
+```{r}
+#| label: rf-predict-figs
+#| eval: !expr can_rf
+#| fig-height: 3.5
+ggplot(field_ok, aes(prob_max, fill = Predicted)) + geom_histogram(bins = 15, colour = "white") +
+  geom_vline(xintercept = prob_threshold, linetype = 2) + scale_fill_manual(values = col_class) +
+  labs(x = "Probability of the assigned class (forest votes)", y = "Field females", fill = "Class")
+save_last("FigS4_field_probability", 129, 70)
+ggplot(field_ok, aes(Fructose, FT_ratio, colour = Predicted)) + geom_point(size = 2) +
+  scale_colour_manual(values = col_class) + labs(y = "Fructose / total sugars", colour = "Predicted class")
+```
+
+### Comparability of predictors between laboratory and field
+
+```{r}
+#| label: rf-compare
+#| eval: !expr can_rf
+#| fig-height: 3.2
+bind_rows(lab_train |> transmute(origin = "Laboratory", across(all_of(predictors))),
+          field_ok |> transmute(origin = "Field", across(all_of(predictors)))) |>
+  pivot_longer(all_of(predictors), names_to = "variable", values_to = "value") |>
+  mutate(variable = factor(var_label[variable], levels = var_label[predictors])) |>
+  ggplot(aes(origin, value, fill = origin)) + geom_boxplot(outlier.size = 0.8) +
+  facet_wrap(~ variable, scales = "free_y", nrow = 1, labeller = label_wrap_gen(width = 12)) +
+  scale_fill_manual(values = c(Field = "grey70", Laboratory = "grey40"), guide = "none") +
+  labs(x = NULL, y = "Content (µg mg⁻¹) or ratio")
+save_last("FigS3_lab_vs_field", 174, 70)
+sapply(predictors, function(v) wilcox.test(lab_train[[v]], field_ok[[v]], exact = FALSE)$p.value) |> signif(3)
+# Sensitivity: same model without glycogen
+set.seed(seed)
+rf_ng <- randomForest(as.formula(paste("Classes ~", paste(setdiff(predictors, "Glycogen"), collapse = " + "))),
+                      data = lab_train, ntree = ntree)
+pred_ng <- predict(rf_ng, field_ok)
+cat("Agreement with/without glycogen – 3 classes:", round(mean(pred_ng == field_ok$Predicted), 3),
+    "| fed/unfed:", round(mean((pred_ng == "Unfed") == (field_ok$Predicted == "Unfed")), 3), "\n")
+```
+
+### Class prevalence: classify-and-count vs adjusted count
+
+The adjusted count corrects the observed proportion of fed females with the out-of-bag error
+rates (Rogan–Gladen: p = (p_obs + specificity − 1) / (sensitivity + specificity − 1)). Luquet
+et al. (2020) warn that it performs poorly with small training sets; it is shown as a sensitivity
+analysis only.
+
+```{r}
+#| label: rf-prevalence
+#| eval: !expr can_rf
+sens_fed <- sum(cm[c("Honeydew", "Nectar"), c("Honeydew", "Nectar")]) / sum(cm[c("Honeydew", "Nectar"), ])
+spec_fed <- cm["Unfed", "Unfed"] / sum(cm["Unfed", ])
+rogan <- function(p) pmin(pmax((p + spec_fed - 1) / (sens_fed + spec_fed - 1), 0), 1)
+cat("Sensitivity (fed):", round(sens_fed, 3), "| specificity:", round(spec_fed, 3), "\n")
+tibble(estimate = c("Classify and count", "Adjusted count (Rogan–Gladen)"),
+       fed = c(mean(field_ok$Predicted != "Unfed"), rogan(mean(field_ok$Predicted != "Unfed")))) |>
+  knitr::kable(digits = 3, caption = "Proportion of fed field females (all farms and periods)")
+```
+
+```{r}
+#| label: field-predictions
+# Predictions used in Part III: from this document, or the saved file
+if (!exists("field_pred")) {
+  field_pred <- std_names(read_first(c("field.data.predictions.xlsx", "field.data.predictions.csv")))
+  field_pred$Predicted <- recode(as.character(field_pred$Predicted), `No alimentado` = "Unfed")
+  pred_source <- "saved file"
+} else pred_source <- "this document"
+field_pred$Predicted <- recode(as.character(field_pred$Predicted), `No alimentado` = "Unfed")
+# Check: are the sugar values per mg? If abs_fru / Fructose is constant, Fructose was NOT divided by weight
+not_normalized <- with(field_pred, {
+  r <- as.numeric(abs_fru) / as.numeric(Fructose); r <- r[is.finite(r) & abs(as.numeric(abs_fru)) > 0.005]
+  length(r) > 5 && sd(r) / abs(mean(r)) < 0.05 })
+cat("Field predictions taken from:", pred_source, "\n")
+```
+
+```{r}
+#| label: warning-normalization
+#| echo: false
+#| results: asis
+if (not_normalized) cat(
+  "::: {.callout-warning}\n## The field predictions are not normalized by weight\n",
+  "In the predictions file used here, `abs_fru / Fructose` is constant: the field sugar values were",
+  "not divided by body weight, while the classifier was trained on µg/mg. Part III results on the",
+  "feeding state are therefore provisional. Add `curvas.xlsx`, `mediciones.xlsx` and",
+  "`muestras_nuevo.xlsx` to `datos/` and render again to obtain corrected predictions.\n:::\n")
+```
+
+# PART II – Laboratory: food type and fecundity
+
+Diets are analysed by **food group**:
+
+| Diet | Group |
+|---|---|
+| Water | Water |
+| Honey (egg assay only) | Honey (pooled with Nectar if `egg_honey_separate = FALSE`) |
+| Buckwheat, faba bean (floral assay) and extrafloral nectar (egg assay) | Nectar |
+| *A. pisum* honeydew | Honeydew |
+
+## Potential fecundity: eggs ~ food group + weight
+
+```{r}
+#| label: eggs-data
+eggs <- read_csv_any(find_file("conteo_huevos_lab.csv")) |>
+  mutate(diet_es = sub(" \\(.\\)$", "", tratamiento),
+         diet = factor(lab_diet[recode(diet_es, pissum = "pisum")], levels = c("water", "honey", "nectar", "honeydew")),
+         group = food_group(diet_es),                 # honey + nectar = Nectar; pisum = Honeydew
+         w01 = peso_mg / 0.1)                       # weight in units of 0.1 mg (interpretable scale)
+if (egg_honey_separate)                             # honey kept apart from nectar
+  eggs <- mutate(eggs, group = factor(ifelse(diet == "honey", "Honey", as.character(group)),
+                                      levels = c("Water", "Honey", "Nectar", "Honeydew")))
+count(eggs, diet, group)
+eggs |> group_by(group) |>
+  summarise(n = n(), eggs_mean = mean(n_huevos), eggs_sd = sd(n_huevos),
+            variance_mean = var(n_huevos) / mean(n_huevos), weight_mean = mean(peso_mg)) |> knitr::kable(digits = 2)
+anova(lm(peso_mg ~ group, data = eggs))        # does weight differ among groups?
+```
+
+### Model choice
+
+```{r}
+#| label: eggs-models
+e_pois <- glm(n_huevos ~ group + w01, family = poisson, data = eggs)
+e_nb   <- glm.nb(n_huevos ~ group + w01, data = eggs)
+e_nbi  <- glm.nb(n_huevos ~ group * w01, data = eggs)
+e_nb0  <- glm.nb(n_huevos ~ w01, data = eggs)
+tibble(model = c("Poisson", "Negative binomial", "NB with group × weight", "NB weight only"),
+       AIC = c(AIC(e_pois), AIC(e_nb), AIC(e_nbi), AIC(e_nb0)),
+       dispersion = c(disp_pearson(e_pois), disp_pearson(e_nb), disp_pearson(e_nbi), disp_pearson(e_nb0))) |>
+  knitr::kable(digits = 2)
+anova(e_nb, e_nbi)                             # LRT of the group × weight interaction
+```
+
+The variance is many times the mean (overdispersion under Poisson), so a **negative binomial**
+model is used; the interaction is dropped if not significant (`eggs ~ group + weight`).
+
+```{r}
+#| label: eggs-final
+e_fin <- e_nb
+summary(e_fin)
+car::Anova(e_fin, type = "II", test.statistic = "LR")
+exp(cbind(IRR = coef(e_fin), confint(e_fin)))["w01", ]   # change in eggs per +0.1 mg
+emm_e <- emmeans(e_fin, ~ group, type = "response"); emm_e   # at mean weight
+pairs(emm_e, adjust = "tukey")
+contrast(emm_e, "trt.vs.ctrl", ref = "Water")
+```
+
+### Robustness
+
+```{r}
+#| label: eggs-robust
+coeftest(e_fin, vcov = vcovHC(e_fin, type = "HC3"))          # (1) sandwich standard errors
+cook <- cooks.distance(e_fin); infl <- which(cook > 4 / nrow(eggs))   # (2) influential observations
+eggs[infl, c("n", "diet", "group", "peso_mg", "n_huevos")]
+car::Anova(update(e_fin, data = eggs[-infl, ]), type = "II", test.statistic = "LR")
+set.seed(seed)                                                  # (3) bootstrap stratified by group
+boot_coef <- replicate(n_boot, {
+  b <- eggs |> group_by(group) |> slice_sample(prop = 1, replace = TRUE) |> ungroup()
+  m <- tryCatch(glm.nb(n_huevos ~ group + w01, data = b), error = function(e) NULL)
+  if (is.null(m)) rep(NA, length(coef(e_fin))) else coef(m)
+})
+ci_boot <- t(apply(boot_coef, 1, quantile, c(0.025, 0.975), na.rm = TRUE))
+data.frame(IRR = exp(coef(e_fin)), boot_LCL = exp(ci_boot[, 1]), boot_UCL = exp(ci_boot[, 2])) |>
+  knitr::kable(digits = 3, caption = "Incidence rate ratios with bootstrap 95 % CI")
+diagnostics(e_fin)                                              # (4) residuals
+```
+
+```{r}
+#| label: eggs-figs
+#| fig-height: 4
+ggplot(eggs, aes(group, n_huevos, fill = group)) + geom_boxplot(alpha = 0.8, outlier.shape = NA, width = 0.6) +
+  geom_jitter(width = 0.12, height = 0, size = 1.5) + scale_fill_manual(values = col_group, guide = "none") +
+  labs(x = NULL, y = "Number of eggs in the ovaries")
+save_last("FigS1_eggs_group", 100, 80)
+nd <- expand.grid(peso_mg = seq(min(eggs$peso_mg), max(eggs$peso_mg), length.out = 80), group = levels(eggs$group))
+nd$w01 <- nd$peso_mg / 0.1
+pr <- predict(e_fin, newdata = nd, type = "link", se.fit = TRUE)
+nd <- mutate(nd, fit = exp(pr$fit), lo = exp(pr$fit - 1.96 * pr$se.fit), hi = exp(pr$fit + 1.96 * pr$se.fit))
+ggplot(nd, aes(peso_mg, fit, colour = group, fill = group)) +
+  geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.12, colour = NA) + geom_line(linewidth = 1) +
+  geom_point(data = eggs, aes(y = n_huevos)) + scale_colour_manual(values = col_group) + scale_fill_manual(values = col_group) +
+  labs(x = "Body weight (mg)", y = "Number of eggs in the ovaries", colour = "Food group", fill = "Food group")
+save_last("Fig1_eggs_weight", 129, 90)
+```
+
+## Realized fecundity: parasitism and proportion of daughters
+
+### Data and cleaning
+
+Each row is a cage with 30 aphids exposed to one female for 24 h. The file also records the
+status of the female after parasitizing (alive, weak, dead), whether she oviposited, and
+observations (e.g. mummies killed by fungi, only two open flowers). Main dataset: rows with a
+valid parasitization date, a known diet, 1 day of exposure and complete counts. The parasitism
+rate is recomputed as mummies / aphids. When emerged adults exceed mummies (impossible), mummies
+are raised to the number emerged and the cages are flagged for the sensitivity analysis. The
+**parasitization date is the block** (random effect) and each cage an observation-level random
+effect in the binomial models.
+
+```{r}
+#| label: flor-data
+fl_raw <- read_csv_any(find_file("recursos_florales_en_lab.csv"))
+fl <- tibble(
+  replicate  = fl_raw[[col_like(fl_raw, "^replica")]],
+  date_par   = trimws(as.character(fl_raw[[col_like(fl_raw, "fecha parasit")]])),
+  days       = suppressWarnings(as.numeric(fl_raw[[col_like(fl_raw, "dias")]])),
+  status     = ascii(fl_raw[[col_like(fl_raw, "vivo o muerto")]]),
+  diet_es    = ascii(fl_raw[[col_like(fl_raw, "^tratamiento$")]]),
+  oviposited = ascii(fl_raw[[col_like(fl_raw, "ovipuso")]]),
+  females    = suppressWarnings(as.numeric(fl_raw[[col_like(fl_raw, "^hembra")]])),
+  males      = suppressWarnings(as.numeric(fl_raw[[col_like(fl_raw, "^macho")]])),
+  mummies    = suppressWarnings(as.numeric(fl_raw[[col_like(fl_raw, "momias")]])),
+  emerged_file = suppressWarnings(as.numeric(fl_raw[[col_like(fl_raw, "emergidos")]])),
+  n_aphids   = suppressWarnings(as.numeric(fl_raw[[col_like(fl_raw, "fidos")]])),
+  obs        = ascii(fl_raw[[col_like(fl_raw, "^obs")]]))
+valid_date <- grepl("^[0-9]{1,2}-[0-9]{1,2}-[0-9]{2}$", fl$date_par)
+cat("Non-data rows in the date column (notes):", sum(!valid_date & !is.na(fl$date_par) & fl$date_par != ""), "\n")
+fl <- fl[valid_date, ]
+excl <- fl |> mutate(reason = case_when(!diet_es %in% c("agua", "alforfon", "haba", "pisum") ~ "unknown diet",
+                                        is.na(days) | days != 1 ~ "exposure ≠ 1 day",
+                                        is.na(mummies) | is.na(females) | is.na(males) | is.na(n_aphids) ~ "incomplete counts",
+                                        n_aphids <= 0 ~ "0 aphids", TRUE ~ "kept"))
+count(excl, reason) |> knitr::kable(caption = "Cages by inclusion status")
+flor <- excl |> filter(reason == "kept") |>
+  mutate(diet = factor(lab_diet[diet_es], levels = c("water", "buckwheat", "faba bean", "honeydew")),
+         group = food_group(diet_es),               # buckwheat + faba bean = Nectar; pisum = Honeydew
+         emerged = females + males,
+         inconsistent = emerged > mummies,
+         mummies_c = pmax(mummies, emerged),        # conservative correction
+         female_ok = status == "vivo",
+         two_flowers = grepl("dos flores|2 flores", obs),
+         fungus = grepl("hongo", obs),
+         block = factor(date_par), date = as.Date(date_par, "%d-%m-%y"),
+         cage = factor(row_number()))
+cat("Cages:", nrow(flor), "| blocks:", nlevels(flor$block), "\n")
+table(flor$block, flor$group)
+flor |> group_by(group, diet) |>
+  summarise(cages = n(), parasitism = mean(mummies_c / n_aphids), daughters = sum(females) / sum(emerged),
+            cages_no_emergence = sum(emerged == 0), female_not_alive = sum(!female_ok, na.rm = TRUE),
+            no_oviposition = sum(oviposited == "no", na.rm = TRUE), fungus = sum(fungus), two_flowers = sum(two_flowers),
+            .groups = "drop") |>
+  knitr::kable(digits = 3)
+flor |> filter(inconsistent) |> select(block, replicate, diet, group, females, males, mummies) |>
+  knitr::kable(caption = "Cages with emerged > mummies")
+```
+
+### Parasitism rate (mummies / 30 aphids)
+
+```{r}
+#| label: par-models
+fp <- cbind(mummies_c, n_aphids - mummies_c) ~ group
+p_bin  <- glmer(update(fp, . ~ . + (1 | block)), family = binomial, data = flor)
+p_olre <- glmer(update(fp, . ~ . + (1 | block) + (1 | cage)), family = binomial, data = flor,
+                control = glmerControl(optimizer = "bobyqa"))
+p_bb   <- glmmTMB(update(fp, . ~ . + (1 | block)), family = betabinomial, data = flor)
+tibble(model = c("Binomial (block)", "Binomial (block + cage)", "Beta-binomial (block)"),
+       AIC = c(AIC(p_bin), AIC(p_olre), AIC(p_bb)),
+       Pearson_dispersion = c(disp_pearson(p_bin), disp_pearson(p_olre), NA)) |> knitr::kable(digits = 2)
+```
+
+If the simple binomial is overdispersed (> 1.5), the model with the lower AIC between the
+binomial with cage and the beta-binomial is used.
+
+```{r}
+#| label: par-final
+p_fin <- if (AIC(p_bb) < AIC(p_olre)) p_bb else p_olre
+cat("Chosen model:", if (identical(p_fin, p_bb)) "beta-binomial" else "binomial + cage", "\n")
+anova(update(p_fin, . ~ . - group), p_fin)    # LRT of food group
+car::Anova(p_fin, type = "II")
+VarCorr(p_fin)
+emm_p <- emmeans(p_fin, ~ group, type = "response"); emm_p
+pairs(emm_p, adjust = "tukey")
+contrast(emm_p, "trt.vs.ctrl", ref = "Water")
+diagnostics(p_fin)
+```
+
+### Proportion of daughters (females / emerged)
+
+Cages with at least one emerged adult only.
+
+```{r}
+#| label: sex-models
+flor_s <- filter(flor, emerged > 0)
+fs <- cbind(females, males) ~ group
+s_bin  <- glmer(update(fs, . ~ . + (1 | block)), family = binomial, data = flor_s)
+s_olre <- glmer(update(fs, . ~ . + (1 | block) + (1 | cage)), family = binomial, data = flor_s,
+                control = glmerControl(optimizer = "bobyqa"))
+s_bb   <- glmmTMB(update(fs, . ~ . + (1 | block)), family = betabinomial, data = flor_s)
+tibble(model = c("Binomial (block)", "Binomial (block + cage)", "Beta-binomial (block)"),
+       AIC = c(AIC(s_bin), AIC(s_olre), AIC(s_bb)),
+       Pearson_dispersion = c(disp_pearson(s_bin), disp_pearson(s_olre), NA)) |> knitr::kable(digits = 2)
+s_fin <- if (AIC(s_bb) < AIC(s_olre)) s_bb else s_olre
+cat("Chosen model:", if (identical(s_fin, s_bb)) "beta-binomial" else "binomial + cage", "\n")
+anova(update(s_fin, . ~ . - group), s_fin)
+car::Anova(s_fin, type = "II")
+emm_s <- emmeans(s_fin, ~ group, type = "response"); emm_s
+pairs(emm_s, adjust = "tukey")
+contrast(emm_s, "trt.vs.ctrl", ref = "Water")
+diagnostics(s_fin)
+```
+
+### Proportion of daughters: two-part model
+
+In haplodiploid Hymenoptera, a female that does not fertilize her eggs (e.g. unmated) produces
+only sons, so cages with progeny but no daughters reflect a different process. Two questions are
+separated: (1) does the female produce at least one daughter? – Firth bias-reduced logistic
+regression (`brglm2`, robust to the near-absence of cages without daughters in the Nectar group)
+and Fisher's exact test; (2) among cages with daughters, what proportion are daughters? –
+binomial GLMM with block and cage.
+
+```{r}
+#| label: sex-twopart
+flor_s |> group_by(group) |> summarise(cages = n(), no_daughters = sum(females == 0), prop_no_daughters = mean(females == 0)) |>
+  knitr::kable(digits = 3)
+fisher.test(table(flor_s$group, flor_s$females > 0))
+if (requireNamespace("brglm2", quietly = TRUE)) {
+  s_p1 <- glm(I(females > 0) ~ group, family = binomial, data = flor_s, method = brglm2::brglmFit)
+  print(summary(s_p1)$coefficients); print(exp(cbind(OR = coef(s_p1), confint.default(s_p1)))[-1, ])
+} else cat("Install 'brglm2' for the Firth regression.\n")
+flor_h <- filter(flor_s, females > 0)
+s_p2 <- glmer(cbind(females, males) ~ group + (1 | block) + (1 | cage), family = binomial, data = flor_h,
+              control = glmerControl(optimizer = "bobyqa"))
+car::Anova(s_p2, type = "II")
+emm_s2 <- emmeans(s_p2, ~ group, type = "response"); emm_s2
+pairs(emm_s2, adjust = "tukey")
+diagnostics(s_p2)
+s_zi <- glmmTMB(cbind(females, males) ~ group + (1 | block), ziformula = ~ 1, family = binomial, data = flor_s)
+AIC(s_olre, s_zi)                               # comparison with a zero-inflated binomial
+```
+
+### Sensitivity
+
+```{r}
+#| label: flor-sensitivity
+sens <- function(data, label) {
+  a <- car::Anova(update(p_fin, data = data))
+  b <- car::Anova(update(s_fin, data = filter(data, emerged > 0)))
+  tibble(scenario = label, cages = nrow(data), chi2_parasitism = a[1, 1], p_parasitism = fmt_p(a[1, 3]),
+         chi2_daughters = b[1, 1], p_daughters = fmt_p(b[1, 3]))
+}
+complete_blocks <- flor |> group_by(block) |> filter(n_distinct(diet) == 4) |> pull(block) |> unique()
+rep_blocks <- flor |> count(block, diet) |> group_by(block) |> filter(n_distinct(diet) == 4, all(n >= 2)) |>
+  pull(block) |> unique()
+bind_rows(
+  sens(flor, "All cages (corrected mummies)"),
+  sens(filter(flor, !inconsistent), "Without inconsistent cages"),
+  sens(filter(flor, female_ok), "Only females alive after parasitizing"),
+  sens(filter(flor, oviposited != "no"), "Only females that oviposited"),
+  sens(filter(flor, !two_flowers), "Without cages with only two flowers"),
+  sens(filter(flor, !fungus), "Without cages with fungus-killed mummies"),
+  sens(filter(flor, block %in% complete_blocks), "Only blocks with all four diets"),
+  sens(filter(flor, block %in% rep_blocks), "Only blocks with ≥ 2 replicates per original diet"),
+  sens(filter(flor, date >= as.Date("2024-09-01")), "Only Sep–Nov 2024")
+) |> knitr::kable(digits = 2)
+# Block as a fixed effect instead of random
+car::Anova(glm(cbind(mummies_c, n_aphids - mummies_c) ~ group + block, family = quasibinomial, data = flor),
+           type = "II", test.statistic = "F")
+car::Anova(glm(cbind(females, males) ~ group + block, family = quasibinomial, data = flor_s), type = "II", test.statistic = "F")
+# Diets kept separate (buckwheat vs faba bean): does pooling hide a difference within Nectar?
+p_diet <- update(p_fin, cbind(mummies_c, n_aphids - mummies_c) ~ diet + (1 | block))
+pairs(emmeans(p_diet, ~ diet, type = "response"), adjust = "tukey")
+```
+
+```{r}
+#| label: flor-fig
+#| fig-height: 4
+pA <- "A  Parasitism rate"; pB <- "B  Proportion of daughters"
+bind_rows(emm_df(emm_p) |> mutate(variable = pA), emm_df(emm_s) |> mutate(variable = pB)) |>
+  ggplot(aes(group, est)) +
+  geom_jitter(data = bind_rows(transmute(flor, group, est = mummies_c / n_aphids, variable = pA),
+                               transmute(flor_s, group, est = females / emerged, variable = pB)),
+              aes(colour = group), width = 0.15, height = 0, alpha = 0.4, size = 1.3) +
+  geom_pointrange(aes(ymin = LCL, ymax = UCL), size = 0.6, linewidth = 0.8) +
+  facet_wrap(~ variable, scales = "free_y") + scale_colour_manual(values = col_group, guide = "none") +
+  scale_y_continuous(limits = c(0, NA)) + labs(x = NULL, y = "Proportion (model mean ± 95% CI)")
+save_last("Fig2_parasitism_daughters", 174, 80)
+```
+
+## Integration: potential vs realized fecundity
+
+The two assays use different females, so they cannot be correlated female by female. Honey
+exists only in the egg assay, so honey-fed females are left out of the joint model (when
+`egg_honey_separate = TRUE`, Nectar in the egg assay is extrafloral nectar only). They are
+compared with a **joint model**: both responses are counts per female (eggs in the ovaries;
+mummies produced in 24 h), negative binomial, with assay-specific dispersion
+(`dispformula ~ assay`), weight only in the egg assay, and the three food groups. The **group ×
+assay interaction** asks whether food changes realized fecundity more than potential fecundity.
+
+```{r}
+#| label: integration
+joint <- bind_rows(
+  eggs |> filter(group != "Honey") |> transmute(assay = "Potential (eggs)", group, y = n_huevos, w_c = w01 - mean(w01), block = "eggs"),
+  flor |> transmute(assay = "Realized (mummies)", group, y = mummies_c, w_c = 0, block = as.character(block))) |>
+  mutate(assay = factor(assay, levels = c("Potential (eggs)", "Realized (mummies)")), block = factor(block),
+         group = factor(as.character(group), levels = c("Water", "Nectar", "Honeydew")))
+i_add <- glmmTMB(y ~ assay + group + assay:w_c + (1 | block), dispformula = ~ assay, family = nbinom2, data = joint)
+i_int <- glmmTMB(y ~ assay * group + assay:w_c + (1 | block), dispformula = ~ assay, family = nbinom2, data = joint)
+anova(i_add, i_int)
+car::Anova(i_int, type = "II")
+rel_i <- contrast(emmeans(i_int, ~ group | assay, type = "response"), "trt.vs.ctrl", ref = "Water")
+confint(rel_i)
+contrast(rel_i, interaction = FALSE, by = NULL, method = "pairwise", simple = "assay")   # ratio of ratios
+```
+
+```{r}
+#| label: integration-fig
+#| fig-height: 3.6
+emm_df(confint(rel_i)) |> mutate(group = factor(sub(" / Water", "", contrast), levels = c("Honeydew", "Nectar"))) |>
+  ggplot(aes(est, group, colour = assay)) + geom_vline(xintercept = 1, linetype = 2, colour = "grey50") +
+  geom_pointrange(aes(xmin = LCL, xmax = UCL), position = position_dodge(0.5), size = 0.6) +
+  scale_x_log10() + scale_colour_manual(values = c(`Potential (eggs)` = "grey45", `Realized (mummies)` = "#2E7D5B")) +
+  labs(x = "Ratio to water-fed females (log scale)", y = NULL, colour = NULL) +
+  theme(legend.position = "bottom")
+save_last("Fig3_potential_vs_realized", 140, 75)
+```
+
+::: {.callout-note}
+The Nectar group is extrafloral nectar in the egg assay (honey + nectar if
+`egg_honey_separate = FALSE`) and buckwheat + faba bean in the floral resource assay; the
+comparison between assays is by food group, not identical source.
+:::
+
+
+# PART III – Field and landscape
+
+This part supports the Discussion and the Supplementary Material: the field data are
+exploratory (feeding state inferred with limited precision, few farms, short landscape
+gradient). Farms are identified only by their **field code** (Field 1–16, as in the farmers
+table of the manuscript).
+
+## Data checks
+
+```{r}
+#| label: field-key
+#| echo: false
+# Link between the farm identifiers of the different files (kept out of the report).
+# short = code used in the field files; farm_id = identifier of the landscape layer.
+farm_key <- tribble(~short, ~farm_id,
+  "alberto","alberto", "alvaro","alvaro_agurto", "drivera","david_rivera", "delfin","delfin_leal",
+  "gabino","gabino", "jmanuel","jose_manuel", "jcmunozh","jc_munoz_hijo", "jcmunozp","jc_ptonuevo",
+  "lpoblete1","luispoblete_ptonvo", "lpoblete2","luis_poblete", "lcampos","luiscampos_ptonvo",
+  "mcastro","manuel_castro", "noe","noe_ptonvo", "rfuentes","ricardo_fuentes",
+  "svargas","samuel_vargas", "ymunoz","yolanda_munoz")
+```
+
+```{r}
+#| label: field-read
+cov_raw <- read_csv_any(find_file("cobertura_paisaje_completa.csv"))
+hier    <- read_csv_any(find_file("jerarquia_categorias_uso_suelo.csv"))
+par_raw <- read_first(c("parasitismonovdic.br.xlsx", "parasitismonovdic.xlsx", "parasitismonovdic.csv"))
+emg_raw <- read_csv_any(find_file("parasitoides_emergidos_2023.csv"))
+farmers <- clean_table(as.data.frame(read_excel(find_file("Datos_agricultores_muestreo_hortalizas_2023.xlsx"), sheet = 1)))
+farmers <- farmers[!is.na(farmers$`Nomenclatura agricultor`), ]
+# Field code, flower strip, locality and crop of each farm (farmers sheet)
+key <- farmers |>
+  transmute(short = ascii(`Nomenclatura agricultor`), farm = trimws(codigo_campo),
+            locality_farm = ascii(`nomenclatura localidad`), crop_farm = ascii(Cultivo),
+            strip = to_trt(`Siembra flores`), snh_sheet = suppressWarnings(as.numeric(`%ASN`))) |>
+  right_join(farm_key, by = "short")
+stopifnot(!anyNA(key$farm), !anyNA(key$strip))
+field_levels <- key$farm[order(as.numeric(gsub("\\D", "", key$farm)))]
+to_code <- function(x) factor(key$farm[match(ascii(x), key$short)], levels = field_levels)
+key$farm <- factor(key$farm, levels = field_levels)
+trt_farm <- select(key, farm, farm_id, strip)
+cov_raw$farm <- key$farm[match(cov_raw$farm_id, key$farm_id)]
+stopifnot(all(exclude_farms %in% field_levels))
+```
+
+### Flower strip of each farm
+
+A farm "has flowers" when the farmer sowed the flower strip (column `Siembra flores` of the
+farmers sheet). This applies to all plants, females and emerged parasitoids of that farm. The
+table compares it with the treatment written in the other files.
+
+```{r}
+#| label: flower-strip
+col_t <- intersect(c("tratamiento", "tiene_alimentacion"), names(cov_raw))[1]
+summ_trt <- function(d, label) d |> filter(!is.na(trt)) |> count(farm, trt) |>
+  group_by(farm) |> summarise(!!label := paste0(trt, " (", n, ")", collapse = " / "), .groups = "drop")
+cmp <- select(trt_farm, farm, strip) |>
+  left_join(transmute(cov_raw, farm, `landscape layer` = as.character(to_trt(cov_raw[[col_t]]))), by = "farm") |>
+  left_join(summ_trt(transmute(par_raw, farm = to_code(agricultor), trt = to_trt(tratamiento)), "parasitism (plants)"), by = "farm") |>
+  left_join(summ_trt(transmute(field_pred, farm = to_code(campo), trt = to_trt(tratamiento)), "females"), by = "farm") |>
+  left_join(summ_trt(transmute(filter(emg_raw, !is.na(campo), campo != ""), farm = to_code(campo), trt = to_trt(tratamiento)),
+                     "emerged (rows)"), by = "farm")
+cmp$`differs from strip` <- mapply(function(ref, ...) {
+  t <- unique(unlist(regmatches(c(...), gregexpr("with(out)? flowers", c(...))))); any(t != ref)
+}, as.character(cmp$strip), cmp$`landscape layer`, cmp$`parasitism (plants)`, cmp$females, cmp$`emerged (rows)`)
+cmp |> arrange(farm) |> rename(`flower strip (farmers sheet)` = strip) |>
+  knitr::kable(caption = "Treatment according to each source (n in brackets)")
+```
+
+```{r}
+#| label: female-mismatch
+first_col <- names(field_pred)[1]
+field_pred |>
+  transmute(id = .data[[first_col]], farm = to_code(campo), locality = ascii(localidad), crop = ascii(cultivo),
+            trt_file = as.character(to_trt(tratamiento))) |>
+  left_join(select(key, farm, locality_farm, crop_farm, strip), by = "farm") |>
+  filter(locality != locality_farm | crop != crop_farm | trt_file != as.character(strip)) |>
+  arrange(farm) |> select(id, farm, locality, crop, trt_file, locality_farm, crop_farm, strip) |>
+  knitr::kable(caption = "Females whose locality, crop or treatment differ from the farm's field (check the field sheets)")
+```
+
+### Field parasitism: definition of the rate
+
+```{r}
+#| label: par-check
+par_raw <- par_raw |> mutate(across(c(nplanta, afidos, momiascampo, momiaslab, momiastot, denominador,
+                                      parasitoidesemergi, hiper), as.numeric))
+with(par_raw, c(`denominator = aphids + field mummies` = sum(denominador == afidos + momiascampo),
+                `denominator = aphids + all mummies` = sum(denominador == afidos + momiastot), rows = nrow(par_raw)))
+par_raw |> filter(momiastot != momiascampo + momiaslab | parasitoidesemergi + hiper > momiascampo + momiaslab) |>
+  transmute(farm = to_code(agricultor), period = tiempo, plant = nplanta, aphid = sppaphi, field_mummies = momiascampo,
+            lab_mummies = momiaslab, total_mummies = momiastot, emerged = parasitoidesemergi, hyper = hiper) |>
+  knitr::kable(caption = "Rows to check: total mummies ≠ field + lab, or emerged > mummies")
+```
+
+In every row `denominador = afidos + momiascampo`: the live aphids collected (`afidos`) include
+those that later mummified in the laboratory (`momiaslab`). The rate is therefore all mummies /
+(aphids + field mummies), and the binomial "failures" are `afidos − momiaslab`.
+
+### Land-cover data
+
+```{r}
+#| label: cover-check
+cols_uso <- grep("^uso_ipcc19__", names(cov_raw), value = TRUE)
+cols_sub <- grep("^sub_ipcc19__", names(cov_raw), value = TRUE)
+cols_des <- grep("^des_uso19__",  names(cov_raw), value = TRUE)
+cov_raw[c("area_total_ha", cols_uso, cols_sub, cols_des)] <- lapply(cov_raw[c("area_total_ha", cols_uso, cols_sub, cols_des)],
+  function(x) if (is.numeric(x)) x else suppressWarnings(as.numeric(gsub(",", ".", trimws(as.character(x))))))
+ctrl <- data.frame(farm = cov_raw$farm, USO = rowSums(cov_raw[, cols_uso]), SUB = rowSums(cov_raw[, cols_sub]),
+                   DES = rowSums(cov_raw[, cols_des]))
+if (any(abs(as.matrix(ctrl[, -1]) - 100) > 0.5)) stop("A classification level does not add up to 100 % (decimals converted by Excel?).")
+knitr::kable(arrange(ctrl, farm), digits = 2, caption = "Sum of land-cover percentages per level (should be ~100)")
+knitr::kable(hier[, 1:3], caption = "Correspondence USO_IPCC19 → SUB_IPCC19 → DES_USO_19")
+```
+
+The aggregated level (`USO_IPCC19`) reflects the **dominant use of the property**, whereas the
+detailed level (`DES_USO_19`) reflects the **actual cover of each patch** (e.g. a remnant of
+native forest within a property classified as cropland). %SNH and the PCA therefore use
+`DES_USO_19`.
+
+## Landscape: semi-natural habitat (%SNH)
+
+### Land-cover classification and SNH definitions
+
+```{r}
+#| label: snh-classes
+cls <- tibble(column = cols_des, cover = sub("^des_uso19__", "", cols_des)) |>
+  mutate(type = case_when(
+           grepl("Bosque Nativo|Bosque Mixto", cover)    ~ "forest",
+           grepl("Plantación", cover)                    ~ "plantation",
+           grepl("Matorrales - Praderas", cover)         ~ "grassland",   # before "shrubland"
+           grepl("Matorral", cover)                      ~ "shrubland",
+           grepl("Cuerpos de Agua|Cajas de Ríos", cover) ~ "water",
+           grepl("Urbanas", cover)                       ~ "urban",
+           grepl("Agrícola|Tierras de Cultivo", cover)   ~ "cropland", TRUE ~ NA_character_),
+         # Alternative definitions of semi-natural habitat
+         D0 = grepl("Bosque Nativo|Bosque Mixto", cover) | type == "shrubland" | grepl("Cuerpos de Agua", cover),
+         D1 = D0 | grepl("Cajas de Ríos", cover),
+         D2 = D1 | type == "grassland",
+         D3 = D0 | type == "grassland",
+         snh = .data[[snh_def]])
+if (anyNA(cls$type)) stop("Cover without type: ", paste(cls$cover[is.na(cls$type)], collapse = ", "))
+knitr::kable(select(cls, cover, type, D0, D1, D2, D3),
+             caption = paste0("Land covers counted as SNH under each definition (main: ", snh_def, ")"))
+```
+
+> **Adopted criterion (main definition `r snh_def`).** Following the laboratory convention, **water
+> bodies**, including **river beds**, count as SNH, for two reasons: (i) riparian vegetation is an
+> important refuge and nectar resource, and (ii) the resolution of the land-use layer cannot
+> capture field margins (hedgerows, canal banks, riparian strips), many of which are associated
+> with water bodies. **Mixed native–plantation forest** counts as native forest. **Grasslands**
+> were excluded by Lavandero et al. (2025); their inclusion is evaluated here as sensitivity (D2,
+> D3). Because there are reasons both to include and to exclude grasslands and river beds, the
+> landscape conclusion is read across all definitions. To change the main definition, edit
+> `snh_def` in the parameters.
+
+### %SNH per farm
+
+```{r}
+#| label: snh
+land <- cov_raw |> select(farm_id, farm, area_total_ha, all_of(cols_des)) |>
+  pivot_longer(all_of(cols_des), names_to = "column", values_to = "pct") |>
+  left_join(select(cls, column, type, snh), by = "column") |>
+  group_by(farm_id, farm, area_total_ha) |>
+  summarise(snh = sum(pct[snh]), forest = sum(pct[type == "forest"]), shrubland = sum(pct[type == "shrubland"]),
+            water = sum(pct[type == "water"]), grassland = sum(pct[type == "grassland"]),
+            plantation = sum(pct[type == "plantation"]), urban = sum(pct[type == "urban"]),
+            cropland = sum(pct[type == "cropland"]), .groups = "drop") |>
+  left_join(select(trt_farm, farm, strip), by = "farm") |>
+  mutate(snh_ha = area_total_ha * snh / 100, excluded = farm %in% exclude_farms) |> arrange(strip, snh)
+la <- filter(land, !excluded)
+snh_m <- mean(la$snh); snh_s <- sd(la$snh)
+knitr::kable(select(land, farm, strip, excluded, area_total_ha, snh, snh_ha, forest, shrubland, water, grassland,
+                    plantation, urban, cropland), digits = 2,
+             caption = paste0("Landscape composition (1 km buffer) and %SNH (", snh_def, ") per farm"))
+select(land, farm, snh) |> left_join(select(key, farm, snh_sheet), by = "farm") |> filter(!is.na(snh_sheet)) |>
+  arrange(farm) |> knitr::kable(digits = 2, caption = "%SNH computed here vs written in the farmers sheet (reference only)")
+la |> group_by(strip) |> summarise(farms = n(), mean = mean(snh), sd = sd(snh), min = min(snh), max = max(snh)) |>
+  knitr::kable(digits = 2)
+t.test(snh ~ strip, data = la)                  # %SNH should not differ between treatments
+wilcox.test(snh ~ strip, data = la, exact = FALSE)
+cor.test(la$snh, la$cropland, method = "spearman", exact = FALSE)
+```
+
+```{r}
+#| label: snh-figs
+#| fig-height: 5
+ggplot(land, aes(reorder(farm, snh), snh, fill = strip, alpha = !excluded)) + geom_col() + coord_flip() +
+  scale_fill_manual(values = col_trt, name = NULL) +
+  scale_alpha_manual(values = c(`TRUE` = 1, `FALSE` = 0.35), guide = "none") +
+  labs(x = NULL, y = "Semi-natural habitat (% of the 1 km buffer)", caption = if (length(exclude_farms)) "Pale bars: excluded farms" else NULL)
+land |> pivot_longer(c(forest, shrubland, water, grassland, plantation, urban, cropland), names_to = "type", values_to = "pct") |>
+  mutate(type = factor(type, levels = names(col_cov))) |>
+  ggplot(aes(reorder(farm, snh), pct, fill = type)) + geom_col() + coord_flip() +
+  facet_grid(strip ~ ., scales = "free_y", space = "free_y") + scale_fill_manual(values = col_cov) +
+  labs(x = NULL, y = "% of the buffer", fill = "Land cover")
+```
+
+### PCA of land-cover types
+
+Variables: % forest, shrubland, water, grassland, plantation and urban, standardized. Cropland
+is excluded because it is almost the complement of the rest. The PCA uses the analysed farms.
+
+```{r}
+#| label: pca
+vars_pca <- c("forest", "shrubland", "water", "grassland", "plantation", "urban")
+vars_pca <- vars_pca[sapply(la[vars_pca], sd) > 0]
+pca <- prcomp(la[, vars_pca], center = TRUE, scale. = TRUE)
+for (j in 1:2) { v <- c(orient_pc1, orient_pc2)[j]
+  if (v %in% rownames(pca$rotation) && pca$rotation[v, j] < 0) { pca$x[, j] <- -pca$x[, j]; pca$rotation[, j] <- -pca$rotation[, j] } }
+var_exp <- round(100 * pca$sdev^2 / sum(pca$sdev^2), 1)
+summary(pca)
+knitr::kable(round(pca$rotation[, 1:3], 3), caption = "Loadings of PC1–PC3")
+la$pc1 <- pca$x[, 1]; la$pc2 <- pca$x[, 2]
+land <- left_join(land, select(la, farm, pc1, pc2), by = "farm")
+cor.test(la$pc1, la$snh, method = "spearman", exact = FALSE)
+cor.test(la$pc2, la$snh, method = "spearman", exact = FALSE)
+wilcox.test(pc1 ~ strip, data = la, exact = FALSE); wilcox.test(pc2 ~ strip, data = la, exact = FALSE)
+set.seed(1)
+vegan::adonis2(scale(la[, vars_pca]) ~ strip, data = la, method = "euclidean", permutations = 9999)
+write.csv(select(land, farm, strip, excluded, area_total_ha, snh, snh_ha, forest, shrubland, water, grassland,
+                 plantation, urban, cropland, PC1 = pc1, PC2 = pc2), "landscape_by_farm.csv", row.names = FALSE)
+```
+
+```{r}
+#| label: pca-fig
+#| fig-height: 6
+ld <- data.frame(variable = rownames(pca$rotation), pca$rotation[, 1:2])
+k <- 0.9 * min(max(abs(la$pc1)) / max(abs(ld$PC1)), max(abs(la$pc2)) / max(abs(ld$PC2)))
+ld <- mutate(ld, x = PC1 * k, y = PC2 * k)
+ggplot() + geom_hline(yintercept = 0, colour = "grey90") + geom_vline(xintercept = 0, colour = "grey90") +
+  geom_segment(data = ld, aes(x = 0, y = 0, xend = x, yend = y), arrow = arrow(length = unit(0.25, "cm")), colour = "grey35") +
+  geom_text_repel(data = ld, aes(x * 1.1, y * 1.1, label = variable), fontface = "italic", colour = "grey30", size = 3.8,
+                  min.segment.length = Inf, seed = 2) +
+  geom_point(data = la, aes(pc1, pc2, colour = strip), size = 3) +
+  geom_text_repel(data = la, aes(pc1, pc2, label = farm), size = 3, seed = 1) +
+  scale_colour_manual(values = col_trt, name = NULL) +
+  labs(x = paste0("PC1 (", var_exp[1], " %)"), y = paste0("PC2 (", var_exp[2], " %)")) + coord_equal()
+save_last("FigS6_landcover_pca", 140, 120)
+```
+
+## Field data
+
+```{r}
+#| label: field-data
+land_m <- select(land, farm, snh, pc1, excluded)
+# Sampling period: a column whose values are f1/f2; otherwise from the date (Nov = f1, Dec = f2)
+get_period <- function(d) {
+  pc <- names(d)[sapply(d, function(x) { v <- na.omit(as.character(x)); length(v) && all(v %in% c("f1", "f2")) })]
+  if (length(pc)) return(factor(d[[pc[1]]], levels = c("f1", "f2")))
+  dc <- names(d)[grepl("^fecha$", ascii(names(d)))]
+  m <- as.numeric(format(as.Date(d[[dc[1]]]), "%m"))
+  factor(ifelse(m == 11, "f1", ifelse(m == 12, "f2", NA)), levels = c("f1", "f2"))
+}
+fem_all <- field_pred |>
+  mutate(period = get_period(field_pred), farm = to_code(campo),
+         food = factor(recode(as.character(Predicted), Unfed = "unfed", Honeydew = "honeydew", Nectar = "nectar"),
+                       levels = c("unfed", "honeydew", "nectar")),
+         fed = as.integer(food != "unfed"), nectar = as.integer(food == "nectar")) |>
+  filter(!is.na(food)) |> select(-any_of(c("tratamiento", "campo", "agricultor"))) |>
+  left_join(select(trt_farm, farm, strip), by = "farm") |> left_join(land_m, by = "farm") |>
+  mutate(snh_z = (snh - snh_m) / snh_s, crop = ascii(cultivo))
+# D. rapae is a specialist of brassica-feeding aphids and parasitism was assessed on brassicas only
+fem_allcrops <- filter(fem_all, !excluded)                   # kept for the sensitivity analysis
+fem_all |> filter(!excluded) |> count(crop, brassica = crop %in% brassica_crops) |>
+  knitr::kable(caption = "Classified females (analysed farms) by crop")
+if (brassicas_only) fem_all <- filter(fem_all, crop %in% brassica_crops)
+fem <- filter(fem_all, !excluded)
+
+pl_all <- par_raw |>
+  mutate(farm = to_code(agricultor), period = factor(tiempo, levels = c("f1", "f2"))) |>
+  left_join(select(trt_farm, farm, strip), by = "farm") |>
+  group_by(farm, strip, period, cultivo, nplanta) |>     # one row per plant (sum over aphid species)
+  summarise(aphids = sum(afidos), mummies_field = sum(momiascampo), mummies_lab = sum(momiaslab),
+            emerged = sum(parasitoidesemergi), hyper = sum(hiper), .groups = "drop") |>
+  mutate(mummies = pmax(mummies_field + mummies_lab, emerged + hyper),   # conservative correction
+         total = aphids + mummies_field, healthy = total - mummies,
+         plant = factor(paste(farm, period, nplanta))) |>
+  left_join(land_m, by = "farm") |> mutate(snh_z = (snh - snh_m) / snh_s)
+if (brassicas_only) pl_all <- filter(pl_all, ascii(cultivo) %in% brassica_crops)   # all plants are brassicas
+stopifnot(all(pl_all$healthy >= 0), !anyNA(fem_all$farm), !anyNA(pl_all$farm))
+pl <- filter(pl_all, !excluded)
+cat("Classified females:", nrow(fem), "in", n_distinct(fem$farm), "farms | plants:", nrow(pl), "in", n_distinct(pl$farm), "farms\n")
+fem |> count(strip, period, food) |> pivot_wider(names_from = food, values_from = n, values_fill = 0) |>
+  knitr::kable(caption = "Classified D. rapae females")
+pl |> group_by(strip, period) |>
+  summarise(farms = n_distinct(farm), plants = n(), aphids = sum(aphids), mummies = sum(mummies),
+            parasitism = sum(mummies) / sum(total), .groups = "drop") |>
+  knitr::kable(digits = 3, caption = "Parasitism = mummies / (aphids + field mummies)")
+```
+
+## Feeding state of field females
+
+### Probability of being fed
+
+With `r sum(fem$fed)` fed females (`r sum(fem$fed[fem$period == "f1"])` in f1) a three-way
+interaction cannot be estimated reliably; the a priori full model is `strip × %SNH + period`
+with farm as a random effect.
+
+```{r}
+#| label: fed-glmm
+m1_full <- glmer(fed ~ strip * snh_z + period + (1 | farm), family = binomial, data = fem,
+                 control = glmerControl(optimizer = "bobyqa"))
+m1 <- simplify_lrt(m1_full); formula(m1); anova2(m1)
+car::Anova(m1_full, type = "II")
+re_report(m1_full)
+cat("Cluster-robust GLM (standard errors clustered by farm):\n")
+g1 <- robust_glm(fed ~ strip * snh_z + period, fem, binomial)
+car::Anova(g1, type = "II")
+emm_df(emmeans(m1_full, ~ strip | period, type = "response")) |> select(period, strip, est, LCL, UCL) |>
+  knitr::kable(digits = 2, caption = "P(fed) at mean %SNH")
+```
+
+**Sensitivity: females from all crops** (including lettuce and squash).
+
+```{r}
+#| label: fed-allcrops
+m1_all <- glmer(fed ~ strip * snh_z + period + (1 | farm), family = binomial, data = fem_allcrops,
+                control = glmerControl(optimizer = "bobyqa"))
+cat("All crops:", nrow(fem_allcrops), "females in", n_distinct(fem_allcrops$farm), "farms,", sum(fem_allcrops$fed), "fed\n")
+car::Anova(m1_all, type = "II")
+```
+
+### Food type among fed females (nectar vs honeydew)
+
+```{r}
+#| label: food-type
+fedf <- filter(fem, fed == 1)
+with(fedf, table(period, droplevels(food))); with(fedf, table(strip, droplevels(food)))
+fisher.test(with(fedf, table(strip, droplevels(food))))
+g1b <- robust_glm(nectar ~ strip + snh_z, fedf, binomial); car::Anova(g1b, type = "II")
+car::Anova(nnet::multinom(food ~ strip + snh_z + period, data = fem, trace = FALSE))
+```
+
+```{r}
+#| label: fed-figs
+#| fig-height: 4
+fem |> count(period, strip, food) |>
+  ggplot(aes(interaction(strip, period, sep = "\n"), n, fill = food)) + geom_col(position = "fill") +
+  scale_fill_manual(values = col_food) + labs(x = NULL, y = "Proportion of females", fill = "Feeding state")
+fem |> group_by(farm, period, strip, snh) |> summarise(n = n(), p = mean(fed), .groups = "drop") |>
+  ggplot(aes(snh, p, colour = strip, shape = period, size = n)) + geom_point(alpha = 0.8) +
+  scale_colour_manual(values = col_trt) +
+  labs(x = "% SNH (1 km buffer)", y = "Proportion of fed females", size = "Females", colour = NULL)
+```
+
+## Field parasitism
+
+### Parasitism rate
+
+```{r}
+#| label: fpar-models
+pl |> distinct(farm, strip, period) |> count(strip, period, name = "farms") |> knitr::kable()
+fpf <- cbind(mummies, healthy) ~ strip * period * snh_z
+f_bin  <- glmer(update(fpf, . ~ . + (1 | farm)), family = binomial, data = pl, control = glmerControl(optimizer = "bobyqa"))
+f_olre <- glmer(update(fpf, . ~ . + (1 | farm) + (1 | plant)), family = binomial, data = pl, control = glmerControl(optimizer = "bobyqa"))
+f_bb   <- glmmTMB(update(fpf, . ~ . + (1 | farm)), family = betabinomial, data = pl)
+tibble(model = c("Binomial (farm)", "Binomial (farm + plant)", "Beta-binomial (farm)"),
+       AIC = c(AIC(f_bin), AIC(f_olre), AIC(f_bb)), dispersion = c(disp_pearson(f_bin), disp_pearson(f_olre), NA)) |>
+  knitr::kable(digits = 2)
+f_full <- if (isTRUE(AIC(f_bb) < AIC(f_olre))) f_bb else f_olre
+cat("Chosen model:", if (inherits(f_full, "glmmTMB")) "beta-binomial" else "binomial + plant", "\n")
+f_fin <- simplify_lrt(f_full); formula(f_fin); anova2(f_fin)
+car::Anova(f_full, type = "II")
+re_report(f_full)
+emm_df(emmeans(f_full, ~ strip | period, type = "response")) |> select(period, strip, est, LCL, UCL) |>
+  knitr::kable(digits = 3, caption = "Parasitism at mean %SNH")
+pairs(emmeans(f_full, ~ strip | period, type = "response"))
+emtrends(f_full, ~ strip | period, var = "snh_z")
+diagnostics(f_full)
+```
+
+```{r}
+#| label: fpar-fig
+#| fig-height: 4.5
+nd <- expand.grid(snh = seq(min(la$snh), max(la$snh), length.out = 60), strip = levels(pl$strip), period = levels(pl$period))
+nd$snh_z <- (nd$snh - snh_m) / snh_s
+nd$p <- predict(f_full, newdata = nd, re.form = NA, type = "response")
+rng <- pl |> group_by(strip, period) |> summarise(lo = min(snh), hi = max(snh), .groups = "drop")
+nd <- inner_join(nd, rng, by = c("strip", "period")) |> filter(snh >= lo, snh <= hi)   # no extrapolation
+pp <- pl |> group_by(farm, period, strip, snh) |> summarise(p = sum(mummies) / sum(total), n = sum(total), .groups = "drop")
+ggplot(nd, aes(snh, p, colour = strip)) + geom_line(linewidth = 1) + geom_point(data = pp, aes(size = n), alpha = 0.7) +
+  geom_text_repel(data = pp, aes(label = farm), size = 2.8, show.legend = FALSE) + facet_wrap(~ period) +
+  scale_colour_manual(values = col_trt) +
+  labs(x = "% SNH (1 km buffer)", y = "Parasitism rate", size = "Aphids assessed", colour = NULL)
+```
+
+### Hyperparasitism
+
+Proportion of hyperparasitoids among the insects emerged from mummies, per farm and period.
+
+```{r}
+#| label: hyper
+hp <- pl |> group_by(farm, period, strip, snh, snh_z) |>
+  summarise(emerged = sum(emerged), hyper = sum(hyper), .groups = "drop") |> filter(emerged + hyper > 0)
+knitr::kable(hp, digits = 2)
+h1 <- glmer(cbind(hyper, emerged) ~ strip + period + snh_z + (1 | farm), family = binomial, data = hp,
+            control = glmerControl(optimizer = "bobyqa"))
+car::Anova(h1, type = "II"); re_report(h1)
+if (is_singular(h1)) robust_glm(cbind(hyper, emerged) ~ strip + period + snh_z, hp, quasibinomial)
+```
+
+### Aphid abundance (pest control)
+
+```{r}
+#| label: aphids
+a_full <- glmmTMB(aphids ~ strip * period * snh_z + (1 | farm), family = nbinom2, data = pl)
+a_fin <- simplify_lrt(a_full); formula(a_fin); anova2(a_fin)
+```
+
+### Sensitivity of field parasitism
+
+```{r}
+#| label: fpar-sens
+safe <- function(expr) tryCatch(expr, error = function(e) NULL)
+sens_f <- function(m) tryCatch({ a <- car::Anova(m, type = "II"); data.frame(term = rownames(a), p = signif(a[, ncol(a)], 3)) },
+                               error = function(e) data.frame(term = character(0), p = numeric(0)))
+s_list <- list(
+  `Main model` = f_full,
+  `Field mummies only` = safe(update(f_full, cbind(mummies_field, total - mummies_field) ~ .)),
+  `Former definition (mummies vs aphids)` = safe(update(f_full, cbind(mummies, aphids) ~ .)),
+  `All farms` = safe(update(f_full, data = pl_all)),
+  `Landscape = PC1` = safe(update(f_full, . ~ . - strip:period:snh_z - strip:snh_z - period:snh_z - snh_z + pc1 * strip * period,
+                                  data = mutate(pl, pc1 = as.numeric(scale(pc1))))))
+not_est <- names(s_list)[sapply(s_list, function(m) nrow(sens_f(m)) == 0)]
+if (length(not_est)) cat("Scenarios that could not be estimated (NA column):", paste(not_est, collapse = "; "), "\n")
+Reduce(function(a, b) full_join(a, b, by = "term"), lapply(names(s_list), function(k) setNames(sens_f(s_list[[k]]), c("term", k)))) |>
+  knitr::kable(caption = "p values (type II ANOVA) of the parasitism model in each scenario")
+```
+
+## Composition of the emerged parasitoids
+
+Number of individuals of each species emerged from mummies, per farm, period and aphid species.
+
+```{r}
+#| label: emerged
+spp_prim <- c("drapae", "pvolucre", "aplatensis", "amatricariae", "aervi", "pgallicum", "ni")
+emg <- emg_raw |> filter(!is.na(campo), trimws(campo) != "") |>              # drop the totals row
+  mutate(farm = to_code(campo), date_orig = fecha, period = factor(ifelse(fecha %in% c("f1", "f2"), fecha, NA), levels = c("f1", "f2")),
+         across(all_of(c(spp_prim, "hiperparasitoide")), as.numeric))
+emg |> filter(is.na(period)) |> select(farm, cultivo, date_orig, afido) |>
+  knitr::kable(caption = "Rows with an unrecognized period (assigned the period of the previous row)")
+emg <- tidyr::fill(emg, period, .direction = "down") |> left_join(select(trt_farm, farm, strip), by = "farm")
+if (brassicas_only) {
+  cat("Emerged rows from non-brassica crops removed:", sum(!ascii(emg$cultivo) %in% brassica_crops), "\n")
+  emg <- filter(emg, ascii(cultivo) %in% brassica_crops)
+}
+long <- emg |> pivot_longer(all_of(c(spp_prim, "hiperparasitoide")), names_to = "species", values_to = "n") |>
+  mutate(species = recode(species, drapae = "D. rapae", pvolucre = "P. volucre", aplatensis = "A. platensis",
+                          amatricariae = "A. matricariae", aervi = "A. ervi", pgallicum = "P. gallicum",
+                          ni = "unidentified", hiperparasitoide = "hyperparasitoids"))
+long |> group_by(species) |> summarise(n = sum(n, na.rm = TRUE)) |>
+  mutate(share_of_primary = ifelse(species != "hyperparasitoids", n / sum(n[species != "hyperparasitoids"]), NA)) |>
+  arrange(desc(n)) |> knitr::kable(digits = 3, caption = "Total per species")
+long |> mutate(guild = case_when(species == "D. rapae" ~ "D. rapae", species == "hyperparasitoids" ~ "hyperparasitoids",
+                                 TRUE ~ "other primary")) |>
+  group_by(strip, period, guild) |> summarise(n = sum(n, na.rm = TRUE), .groups = "drop") |>
+  pivot_wider(names_from = guild, values_from = n, values_fill = 0) |>
+  mutate(share_D_rapae = `D. rapae` / (`D. rapae` + `other primary`),
+         share_hyper = hyperparasitoids / (hyperparasitoids + `D. rapae` + `other primary`)) |>
+  knitr::kable(digits = 3, caption = "By flower strip and period")
+full_join(emg |> group_by(farm, period) |> summarise(primary_csv = sum(across(all_of(spp_prim)), na.rm = TRUE),
+                                                    hyper_csv = sum(hiperparasitoide, na.rm = TRUE), .groups = "drop"),
+          pl_all |> group_by(farm, period) |> summarise(emerged_xlsx = sum(emerged), hyper_xlsx = sum(hyper), .groups = "drop"),
+          by = c("farm", "period")) |> arrange(farm, period) |>
+  knitr::kable(caption = "Emerged insects according to each file")
+```
+
+```{r}
+#| label: emerged-fig
+#| fig-height: 4
+long |> filter(n > 0) |>
+  mutate(species = factor(species, levels = c("D. rapae", "P. volucre", "A. platensis", "A. matricariae", "A. ervi",
+                                              "P. gallicum", "unidentified", "hyperparasitoids"))) |>
+  ggplot(aes(interaction(strip, period, sep = "\n"), n, fill = species)) + geom_col(position = "fill") +
+  scale_fill_brewer(palette = "Set2") + labs(x = NULL, y = "Proportion of emerged insects", fill = "Species")
+```
+
+## Link: parasitism ~ feeding state of the females of the same farm and period
+
+For each farm and period, the proportion of fed, nectar-fed and honeydew-fed *D. rapae* females
+is computed (only farm-periods with ≥ `r min_fem` classified females), assigned to the plants of
+the same farm and period and used as a predictor of parasitism per plant (same distribution as
+above), controlling for period and flower strip.
+
+```{r}
+#| label: link
+state <- fem |> group_by(farm, period) |>
+  summarise(n_fem = n(), p_fed = mean(fed), p_nectar = mean(food == "nectar"), p_honeydew = mean(food == "honeydew"),
+            .groups = "drop") |> filter(n_fem >= min_fem)
+pv <- inner_join(pl, state, by = c("farm", "period"))
+cat("Farm-periods:", n_distinct(paste(pv$farm, pv$period)), "| plants:", nrow(pv), "| farms:", n_distinct(pv$farm), "\n")
+knitr::kable(state, digits = 2)
+fit_link <- function(x, data = pv) {
+  fm <- as.formula(paste("cbind(mummies, healthy) ~", x, "+ period", if (n_distinct(data$strip) > 1) "+ strip" else ""))
+  if (inherits(f_full, "glmmTMB")) glmmTMB(update(fm, . ~ . + (1 | farm)), family = betabinomial, data = data)
+  else glmer(update(fm, . ~ . + (1 | farm) + (1 | plant)), family = binomial, data = data, control = glmerControl(optimizer = "bobyqa"))
+}
+coef_of <- function(m, term) (if (inherits(m, "glmmTMB")) summary(m)$coefficients$cond else summary(m)$coefficients)[term, ]
+link_terms <- c(fed = "p_fed", nectar = "p_nectar", honeydew = "p_honeydew")
+link_mods <- lapply(link_terms, fit_link)
+bind_rows(lapply(names(link_mods), function(k) { cf <- coef_of(link_mods[[k]], link_terms[[k]])
+  tibble(predictor = paste("proportion", k), estimate = cf[1], SE = cf[2], OR_per_10pct = exp(cf[1] * 0.1), p = cf[4],
+         singular = is_singular(link_mods[[k]])) })) |> knitr::kable(digits = 3)
+state1 <- fem |> group_by(farm, period) |> summarise(n_fem = n(), p_fed = mean(fed), .groups = "drop")
+pv1 <- inner_join(pl, state1, by = c("farm", "period"))
+cat("Sensitivity – all farm-periods with ≥ 1 female:", n_distinct(paste(pv1$farm, pv1$period)), "| farms:", n_distinct(pv1$farm), "\n")
+coef_of(fit_link("p_fed", pv1), "p_fed")
+```
+
+```{r}
+#| label: link-fig
+#| fig-height: 4
+pv |> group_by(farm, period, strip, p_fed, p_nectar, n_fem) |>
+  summarise(p = sum(mummies) / sum(total), n = sum(total), .groups = "drop") |>
+  pivot_longer(c(p_fed, p_nectar), names_to = "measure", values_to = "x") |>
+  mutate(measure = ifelse(measure == "p_fed", "Proportion of fed females", "Proportion nectar-fed")) |>
+  ggplot(aes(x, p, colour = strip, shape = period)) + geom_point(aes(size = n), alpha = 0.8) +
+  geom_text_repel(aes(label = farm), size = 2.8, show.legend = FALSE) + facet_wrap(~ measure) +
+  scale_colour_manual(values = col_trt) +
+  labs(x = "Proportion (farm and period)", y = "Parasitism rate", size = "Aphids assessed", colour = NULL)
+```
+
+## Sensitivity of %SNH to the land-cover definition
+
+%SNH is recomputed with the four definitions and the field models are refitted. The main
+definition is `r snh_def`.
+
+```{r}
+#| label: snh-defs
+defs <- names(snh_defs)
+tab_def <- cov_raw |> select(farm, all_of(cols_des)) |>
+  pivot_longer(all_of(cols_des), names_to = "column", values_to = "pct") |>
+  left_join(select(cls, column, all_of(defs)), by = "column") |>
+  group_by(farm) |> summarise(across(all_of(defs), ~ sum(pct[.x])), .groups = "drop") |>
+  mutate(excluded = farm %in% exclude_farms) |> left_join(select(trt_farm, farm, strip), by = "farm") |>
+  arrange(strip, .data[[snh_def]])
+knitr::kable(select(tab_def, farm, strip, excluded, all_of(defs)), digits = 2, caption = "%SNH per farm under each definition (1 km buffer)")
+tab_an <- filter(tab_def, !excluded); n_farms <- nrow(tab_an)
+tibble(definition = defs, description = snh_defs,
+       mean = sapply(defs, function(d) mean(tab_an[[d]])), min = sapply(defs, function(d) min(tab_an[[d]])),
+       max = sapply(defs, function(d) max(tab_an[[d]])),
+       rho_with_D0 = sapply(defs, function(d) cor(tab_an[[d]], tab_an$D0, method = "spearman")),
+       p_with_vs_without_flowers = sapply(defs, function(d) wilcox.test(tab_an[[d]] ~ tab_an$strip, exact = FALSE)$p.value)) |>
+  knitr::kable(digits = 3, caption = paste0("Summary of %SNH (", n_farms, " farms) per definition"))
+```
+
+```{r}
+#| label: snh-defs-fig
+#| fig-height: 4.5
+tab_an |> pivot_longer(all_of(defs), names_to = "definition", values_to = "snh") |>
+  ggplot(aes(definition, snh, group = farm, colour = strip)) + geom_line(alpha = 0.6) + geom_point(size = 2) +
+  geom_text_repel(data = ~ filter(.x, definition == "D2"), aes(label = farm), size = 2.8, nudge_x = 0.3,
+                  direction = "y", show.legend = FALSE) +
+  scale_colour_manual(values = col_trt, name = NULL) + labs(x = "Definition of semi-natural habitat", y = "% SNH (1 km buffer)")
+```
+
+### Refitting the field models with each definition
+
+```{r}
+#| label: snh-refit
+refit <- function(d) {
+  m <- mean(tab_an[[d]]); s <- sd(tab_an[[d]])
+  look <- select(tab_def, farm, snh_new = all_of(d))
+  f2 <- fem |> select(-snh, -snh_z) |> left_join(look, by = "farm") |> mutate(snh = snh_new, snh_z = (snh - m) / s)
+  p2 <- pl |> select(-snh, -snh_z) |> left_join(look, by = "farm") |> mutate(snh = snh_new, snh_z = (snh - m) / s)
+  hp2 <- p2 |> group_by(farm, period, strip, snh, snh_z) |>
+    summarise(emerged = sum(emerged), hyper = sum(hyper), .groups = "drop") |> filter(emerged + hyper > 0)
+  mods <- list(Fed = safe(update(m1_full, data = f2)), Parasitism = safe(update(f_full, data = p2)),
+               Aphids = safe(update(a_full, data = p2)), Hyperparasitism = safe(update(h1, data = hp2)))
+  # Additive effect of %SNH on parasitism (OR per +1 point of %SNH)
+  ad <- safe(glmmTMB(cbind(mummies, healthy) ~ strip * period + snh + (1 | farm), family = betabinomial, data = p2))
+  or <- tryCatch({ cf <- summary(ad)$coefficients$cond["snh", ]
+    c(OR = exp(cf[[1]]), LCL = exp(cf[[1]] - 1.96 * cf[[2]]), UCL = exp(cf[[1]] + 1.96 * cf[[2]]), p = cf[[4]]) },
+    error = function(e) c(OR = NA, LCL = NA, UCL = NA, p = NA))
+  list(mods = mods, p2 = p2, or_snh = or)
+}
+sens_def <- lapply(setNames(defs, defs), refit)
+tab_p <- lapply(defs, function(d) bind_rows(lapply(names(sens_def[[d]]$mods), function(k) {
+  r <- sens_f(sens_def[[d]]$mods[[k]]); if (nrow(r)) tibble(model = k, term = r$term, p = r$p) else NULL
+})) |> rename(!!d := p)) |> Reduce(f = function(a, b) full_join(a, b, by = c("model", "term")))
+knitr::kable(tab_p, digits = 3, caption = "p values (type II ANOVA, Wald χ²) of the field models under each %SNH definition")
+or_tab <- bind_rows(lapply(defs, function(d) c(definition = d, round(sens_def[[d]]$or_snh, 3))))
+knitr::kable(or_tab, caption = "Parasitism: OR per +1 point of %SNH (additive model strip × period + %SNH)")
+```
+
+### Influence of each farm (leave one out)
+
+With few farms, a definition change in a single farm can change the conclusion. The parasitism
+model is refitted leaving out one farm at a time; fits that cannot be estimated are not counted.
+
+```{r}
+#| label: snh-lofo
+lofo <- bind_rows(lapply(defs, function(d) {
+  p2 <- sens_def[[d]]$p2
+  bind_rows(lapply(levels(droplevels(p2$farm)), function(cc) tryCatch({
+    a <- car::Anova(update(f_full, data = filter(p2, farm != cc)), type = "II")
+    tibble(definition = d, left_out = cc, p_snh = a["snh_z", 3],
+           p_strip_period = a["strip:period", 3], p_3way = a["strip:period:snh_z", 3])
+  }, error = function(e) NULL)))
+}))
+lofo |> group_by(definition) |>
+  summarise(fits = n(), `%SNH p<0.05` = sum(p_snh < alpha, na.rm = TRUE),
+            `strip×period p<0.05` = sum(p_strip_period < alpha, na.rm = TRUE),
+            `strip×period×%SNH p<0.05` = sum(p_3way < alpha, na.rm = TRUE), .groups = "drop") |>
+  knitr::kable(caption = "Number of fits with p < 0.05 when one farm is left out")
+lofo |> filter(definition %in% c(snh_def, "D2")) |>
+  pivot_wider(id_cols = left_out, names_from = definition, values_from = c(p_snh, p_3way)) |>
+  knitr::kable(digits = 3, caption = "p values when each farm is left out (main definition and D2)")
+bind_rows(lapply(defs, function(d) tryCatch(
+  as.data.frame(emtrends(sens_def[[d]]$mods$Aphids, ~ strip | period, var = "snh_z")) |> mutate(definition = d),
+  error = function(e) NULL))) |>
+  select(definition, period, strip, slope = snh_z.trend, LCL = asymp.LCL, UCL = asymp.UCL) |>
+  knitr::kable(digits = 2, caption = "Aphids: slope of %SNH (log scale, per 1 SD) by flower strip and period")
+```
+
+> **Reading.** D0 and D1 are almost equivalent. Including grasslands (D2, D3) changes the
+> parasitism result: the main effect of %SNH may appear in the full model but must be confirmed
+> by the additive model and by the leave-one-out fits. The landscape effect on parasitism is
+> therefore treated as exploratory.
+
+## Supplementary Material: Figure S5 and Tables S1–S3
+
+Figures 1–4 and S1–S6 are produced in their sections. All are saved in `supplementary_v4/` (PNG
+at 600 dpi and PDF).
+
+### Figure S5
+
+```{r}
+#| label: sup-figS5
+#| fig-width: 5.5
+#| fig-height: 3.5
+wilson <- function(x, n, z = 1.96) {          # Wilson 95 % interval for a proportion
+  p <- x / n; c <- p + z^2 / (2 * n); d <- z * sqrt(p * (1 - p) / n + z^2 / (4 * n^2))
+  data.frame(lo = (c - d) / (1 + z^2 / n), hi = (c + d) / (1 + z^2 / n))
+}
+tab_fed <- fem |> group_by(strip, period) |> summarise(females = n(), fed = sum(fed), .groups = "drop") |>
+  mutate(prop = fed / females, lo = wilson(fed, females)$lo, hi = wilson(fed, females)$hi) |> arrange(period, strip)
+write.csv(tab_fed, file.path(sup_dir, "Table1_field_fed.csv"), row.names = FALSE)
+knitr::kable(tab_fed, digits = 2)
+ggplot(tab_fed, aes(period, prop, fill = strip)) +
+  geom_col(position = position_dodge(0.75), width = 0.7, colour = "grey25", linewidth = 0.3) +
+  geom_errorbar(aes(ymin = lo, ymax = hi), position = position_dodge(0.75), width = 0.15) +
+  geom_text(aes(y = hi + 0.04, label = paste0("n = ", females)), position = position_dodge(0.75), size = 3) +
+  scale_fill_manual(values = col_trt) + scale_x_discrete(labels = c(f1 = "Period 1", f2 = "Period 2")) +
+  scale_y_continuous(limits = c(0, 1.08), breaks = seq(0, 1, 0.25), labels = function(x) paste0(100 * x, "%")) +
+  labs(x = NULL, y = "Fed females (95% CI)", fill = NULL) + theme(legend.position = "top")
+save_last("FigS5_field_fed", 110, 80)
+```
+
+### Table S1
+
+```{r}
+#| label: sup-tableS1
+tabS1 <- tab_an |> arrange(strip, .data[[snh_def]]) |>
+  transmute(Farm = as.character(farm), Treatment = as.character(strip), across(all_of(defs), ~ round(.x, 2)))
+summary_s1 <- tibble(Farm = c("Mean", "Minimum", "Maximum", "Spearman with D0"), Treatment = NA_character_,
+                     !!!setNames(lapply(defs, function(d) round(c(mean(tab_an[[d]]), min(tab_an[[d]]), max(tab_an[[d]]),
+                                                                  cor(tab_an[[d]], tab_an$D0, method = "spearman")), 3)), defs))
+tabS1 <- bind_rows(tabS1, summary_s1)
+write.csv(tabS1, file.path(sup_dir, "TableS1_snh_by_farm.csv"), row.names = FALSE, na = "")
+knitr::kable(tabS1, caption = "Table S1. Semi-natural habitat (% of the 1 km buffer) per farm and definition.")
+```
+
+### Table S2
+
+```{r}
+#| label: sup-tableS2
+or_row <- tibble(model = "Parasitism (additive model)", term = "OR per point of %SNH (95% CI); p",
+                 !!!setNames(lapply(defs, function(d) { o <- sens_def[[d]]$or_snh
+                   sprintf("%.2f (%.2f–%.2f); p = %.3f", o[["OR"]], o[["LCL"]], o[["UCL"]], o[["p"]]) }), defs))
+tabS2 <- bind_rows(mutate(tab_p, across(all_of(defs), fmt_p)), or_row)
+write.csv(tabS2, file.path(sup_dir, "TableS2_snh_sensitivity.csv"), row.names = FALSE)
+knitr::kable(tabS2, caption = "Table S2. p values of the exploratory field models under each %SNH definition.")
+```
+
+### Table S3
+
+```{r}
+#| label: sup-tableS3
+tabS3 <- lofo |> group_by(definition) |>
+  summarise(Fits = n(), `%SNH p < 0.05` = sum(p_snh < alpha, na.rm = TRUE),
+            `Strip × period p < 0.05` = sum(p_strip_period < alpha, na.rm = TRUE),
+            `Strip × period × %SNH p < 0.05` = sum(p_3way < alpha, na.rm = TRUE),
+            `Farms whose exclusion removes the %SNH effect` =
+              if (sum(p_snh < alpha, na.rm = TRUE) > n() / 2) paste(left_out[p_snh >= alpha], collapse = ", ") else "—",
+            .groups = "drop")
+write.csv(tabS3, file.path(sup_dir, "TableS3_leave_one_farm_out.csv"), row.names = FALSE)
+write.csv(lofo, file.path(sup_dir, "TableS3_detail.csv"), row.names = FALSE)
+knitr::kable(tabS3, caption = "Table S3. Parasitism model refitted leaving out one farm at a time.")
+```
+
+### All manuscript tables in one workbook
+
+Table 1 and Tables S1–S3 are also written to `supplementary_v4/Tables_manuscript.xlsx`, one sheet
+per table plus a `Captions` sheet (each table is also saved as CSV above).
+
+```{r}
+#| label: tables-export
+tables_out <- list(
+  `Table 1`  = list(caption = "Table 1. Field D. rapae females classified as fed (nectar or honeydew) by treatment and period (Wilson 95% CI).",
+                    data = tab_fed |> transmute(Treatment = as.character(strip), Period = sub("f", "", period), Females = females,
+                                                Fed = fed, `Fed (%)` = round(100 * prop), `95% CI (%)` = paste0(round(100 * lo), "–", round(100 * hi)))),
+  `Table S1` = list(caption = "Table S1. Semi-natural habitat (% of the 1 km buffer) per farm and definition.", data = tabS1),
+  `Table S2` = list(caption = "Table S2. p values of the exploratory field models under each %SNH definition.", data = tabS2),
+  `Table S3` = list(caption = "Table S3. Parasitism model refitted leaving out one farm at a time.", data = tabS3))
+# One sheet per table + a "Captions" sheet (writexl: plain, portable .xlsx)
+sheets <- c(list(Captions = tibble(Table = names(tables_out), Caption = sapply(tables_out, `[[`, "caption"))),
+            lapply(tables_out, `[[`, "data"))
+if (requireNamespace("writexl", quietly = TRUE)) writexl::write_xlsx(sheets, file.path(sup_dir, "Tables_manuscript.xlsx")) else
+  openxlsx::write.xlsx(sheets, file.path(sup_dir, "Tables_manuscript.xlsx"), overwrite = TRUE)
+knitr::kable(tables_out$`Table 1`$data, caption = tables_out$`Table 1`$caption)
+cat("Files in", sup_dir, ":\n"); print(list.files(sup_dir))
+```
+
+# Summary of results
+
+```{r}
+#| label: summary
+p_of <- function(m, t) tryCatch({ a <- car::Anova(m, type = "II"); r <- a[rownames(a) == t, ncol(a)]; if (length(r)) r else NA },
+                                error = function(e) NA)
+lab_rows <- tibble(
+  Level = "Laboratory",
+  Relationship = c("Eggs ~ food group", "Eggs ~ weight", "Eggs: food group × weight", "Parasitism ~ food group",
+                   "Proportion of daughters ~ food group", "At least one daughter ~ food group (Fisher)",
+                   "Integration: food group × assay"),
+  p = c(car::Anova(e_fin, test.statistic = "LR")["group", 3], car::Anova(e_fin, test.statistic = "LR")["w01", 3],
+        anova(e_nb, e_nbi)$`Pr(Chi)`[2], car::Anova(p_fin)[1, 3], car::Anova(s_fin)[1, 3],
+        fisher.test(table(flor_s$group, flor_s$females > 0))$p.value, anova(i_add, i_int)$`Pr(>Chisq)`[2]))
+field_rows <- tibble(
+  Level = "Field",
+  Relationship = c(paste0("%SNH (", snh_def, ") ~ flower strip (Welch t)"), "Fed ~ flower strip", "Fed ~ %SNH", "Fed ~ period",
+                   "Parasitism ~ flower strip × period", "Parasitism ~ flower strip × period × %SNH",
+                   "Aphids ~ %SNH", "Hyperparasitism ~ period", "Parasitism ~ proportion fed in the farm"),
+  p = c(t.test(snh ~ strip, data = la)$p.value, p_of(m1_full, "strip"), p_of(m1_full, "snh_z"), p_of(m1_full, "period"),
+        p_of(f_full, "strip:period"), p_of(f_full, "strip:period:snh_z"), p_of(a_full, "snh_z"), p_of(h1, "period"),
+        coef_of(link_mods$fed, "p_fed")[4]))
+bind_rows(lab_rows, field_rows) |> mutate(p = fmt_p(p)) |> knitr::kable(caption = "Main relationships (p values)")
+```
+
+# Suggested text for the statistical methods
+
+> **Feeding state.** Sugar (anthrone: fructose, total sugars and glycogen) and lipid (vanillin)
+> contents were converted to concentrations with calibration curves fitted through the origin and
+> divided by body weight. The feeding state of field-caught *D. rapae* females was inferred from
+> their sugar profiles with a Random Forest (Luquet et al. 2020; `r ntree` trees; predictors
+> fructose, total sugars, glycogen and the fructose/total-sugar ratio) trained on females of known
+> diet, considering as fed those starved ≤ `r detection_time` h according to the detection window
+> of the calibration assay. Classification error was estimated from out-of-bag samples and its
+> variability from `r n_seeds` random seeds.
+>
+> **Food groups.** In the egg assay, the four diets (water, honey, extrafloral nectar and
+> *A. pisum* honeydew) were analysed separately. In the floral resource assay, buckwheat and faba
+> bean were pooled as nectar. Honey-fed females were left out of the joint model comparing
+> potential and realized fecundity.
+>
+> **Laboratory.** Egg load was analysed with a negative binomial GLM (food group + body weight;
+> the interaction was tested by likelihood ratio). Robustness was assessed with HC3 sandwich
+> standard errors, refitting without influential observations (Cook's distance > 4/n) and
+> stratified bootstrap intervals (`r n_boot` replicates). Parasitism rate (mummies/30 aphids) and
+> the proportion of daughters were analysed with GLMMs with parasitization date as a random
+> effect; overdispersion was modelled with a cage-level random effect (binomial) or a
+> beta-binomial distribution, chosen by AIC. Because of the excess of cages without daughters, a
+> two-part model was also fitted (probability of producing daughters, Firth logistic regression;
+> proportion of daughters among cages with daughters, binomial GLMM). Food groups were compared
+> with estimated marginal means and Tukey adjustment (`emmeans`). The effect of food on potential
+> and realized fecundity was compared with a joint negative binomial GLMM with a food group ×
+> assay interaction and assay-specific dispersion.
+>
+> **Field (Supplementary Material / Discussion).** %SNH was computed in a 1 km buffer as native
+> forest (including mixed native–plantation forest) + shrubland + water bodies (rivers and river
+> beds), following Lavandero et al. (2025) but including river beds to represent the riparian
+> vegetation and field margins that the land-cover resolution does not capture; excluding river
+> beds and including grasslands were evaluated as sensitivity analyses. The feeding state of
+> females (binomial GLMM; farm random; contrasted with a GLM with farm-clustered standard errors)
+> and parasitism per plant (mummies / [aphids + field mummies]; beta-binomial or binomial GLMM
+> chosen by AIC; flower strip × period × %SNH; farm random) were tested with type II ANOVA.
+> Residuals were checked with `DHARMa`. All analyses were run in R (`lme4`, `glmmTMB`, `MASS`,
+> `emmeans`, `car`, `randomForest`, `vegan`).
+
+```{r}
+#| label: session
+sessionInfo()
+```
