@@ -1,0 +1,20 @@
+USO_IPCC19,SUB_IPCC19,DES_USO_19,nota
+Acumulador de agua,Cuerpos de Agua,"Cuerpos de Agua, Ríos, No Aplica","Parche verificado en terreno dentro de una matriz de uso distinto (ej. bosque nativo remanente en predio agrícola) — el nivel agregado (USO_IPCC19) refleja el uso dominante del predio, el nivel detallado (DES_USO_19) refleja la cobertura real del parche"
+Asentamientos,Asentamientos,"Terrenos Agrícolas, Rotación Cultivo-Pradera, No Aplica","Parche verificado en terreno dentro de una matriz de uso distinto (ej. bosque nativo remanente en predio agrícola) — el nivel agregado (USO_IPCC19) refleja el uso dominante del predio, el nivel detallado (DES_USO_19) refleja la cobertura real del parche"
+Asentamientos,Asentamientos,"Áreas Urbanas e Industriales, Ciudades, Pueblos, Zonas Industriales, No Aplica",
+Asentamientos,Asentamientos,"Áreas Urbanas e Industriales, Minería Industrial, No Aplica",
+Humedales,Cuerpos de Agua,"Cuerpos de Agua, Ríos, No Aplica","Parche verificado en terreno dentro de una matriz de uso distinto (ej. bosque nativo remanente en predio agrícola) — el nivel agregado (USO_IPCC19) refleja el uso dominante del predio, el nivel detallado (DES_USO_19) refleja la cobertura real del parche"
+Otros Usos de la Tierra,Áreas Desprovistas de Vegetación,"Áreas Desprovistas de Vegetación, Cajas de Ríos, No Aplica",
+Praderas,Matorral Arborescente,"Praderas y Matorrales, Matorral Arborescente, No Aplica",
+Praderas,Matorral Arborescente,"Praderas y Matorrales, Matorral con Suculentas, No Aplica",
+Praderas,Matorral Arborescente,"Praderas y Matorrales, Matorral-Pradera, No Aplica",
+Praderas,Praderas,"Praderas y Matorrales, Praderas, Sin Información",
+Tierras Forestales,Bosque Nativo,"Bosques, Bosque Mixto, Nativo-Plantación",
+Tierras Forestales,Bosque Nativo,"Bosques, Bosque Nativo, Renoval","Parche verificado en terreno dentro de una matriz de uso distinto (ej. bosque nativo remanente en predio agrícola) — el nivel agregado (USO_IPCC19) refleja el uso dominante del predio, el nivel detallado (DES_USO_19) refleja la cobertura real del parche"
+Tierras Forestales,Plantación,"Bosques, Plantación, Adulta",
+Tierras Forestales,Plantación,"Bosques, Plantación, Bosque de Exóticas Asilvestradas",
+Tierras de Cultivo,Bosque Nativo,"Bosques, Bosque Nativo, Renoval","Parche verificado en terreno dentro de una matriz de uso distinto (ej. bosque nativo remanente en predio agrícola) — el nivel agregado (USO_IPCC19) refleja el uso dominante del predio, el nivel detallado (DES_USO_19) refleja la cobertura real del parche"
+Tierras de Cultivo,Bosque Nativo,"Terrenos Agrícolas, Rotación Cultivo-Pradera, No Aplica","Parche verificado en terreno dentro de una matriz de uso distinto (ej. bosque nativo remanente en predio agrícola) — el nivel agregado (USO_IPCC19) refleja el uso dominante del predio, el nivel detallado (DES_USO_19) refleja la cobertura real del parche"
+Tierras de Cultivo,Tierras de Cultivo,"Terrenos Agrícolas, Rotación Cultivo-Pradera, No Aplica","Parche verificado en terreno dentro de una matriz de uso distinto (ej. bosque nativo remanente en predio agrícola) — el nivel agregado (USO_IPCC19) refleja el uso dominante del predio, el nivel detallado (DES_USO_19) refleja la cobertura real del parche"
+Tierras de Cultivo,Tierras de Cultivo,"Terrenos Agrícolas, Terreno de Uso Agrícola, No Aplica",
+Tierras de Cultivo,Tierras de Cultivo,Tierras de Cultivo,
